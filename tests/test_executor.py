@@ -40,14 +40,14 @@ def mocks(monkeypatch):
         calls.retrieve.append((query, k))
         return [(c, state.get("similarity", 0.8)) for c in state["chunks"]]
 
-    def fake_search(query, n=3):
+    def fake_search(query, n=3, backends=None):
         calls.search.append((query, n))
-        return state["search"]
+        return state["search"], ("tavily" if state["search"] else "")
 
     monkeypatch.setattr(executor, "groq_chat", fake_groq)
     monkeypatch.setattr(executor, "describe_image", fake_vision)
     monkeypatch.setattr(executor, "retrieve_scored", fake_retrieve)
-    monkeypatch.setattr(executor, "web_search", fake_search)
+    monkeypatch.setattr(executor, "web_search_detailed", fake_search)
     calls.state = state
     return calls
 

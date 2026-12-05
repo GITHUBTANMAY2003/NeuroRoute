@@ -41,9 +41,15 @@ class Grade:
     cost_usd: float = 0.0
 
 
-def grade_detailed(query: str, reference: str, answer: str, category: str = "") -> Grade:
+def grader_prompt(query: str, reference: str, answer: str, category: str = "") -> tuple[str, str]:
+    """(system, user) text; shared with benchmark/regrade.py so every grader gets the same task."""
     system = GRADER_SYSTEM + (f"\nCategory rule: {RUBRIC[category]}" if category in RUBRIC else "")
     user = f"QUESTION:\n{query or '(image only)'}\n\nREFERENCE:\n{reference}\n\nANSWER:\n{answer or '(empty)'}"
+    return system, user
+
+
+def grade_detailed(query: str, reference: str, answer: str, category: str = "") -> Grade:
+    system, user = grader_prompt(query, reference, answer, category)
     r = groq_chat(config.GRADER, [{"role": "system", "content": system}, {"role": "user", "content": user}],
                   max_tokens=MAX_TOKENS, json_mode=True, temperature=0.0)
     cost = cost_of(config.GRADER, r.tokens_in, r.tokens_out)

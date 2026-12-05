@@ -101,12 +101,16 @@ CHROMA_DIR = ROOT / "chroma_db"
 KB_COLLECTION = "novapay_kb"
 SEARCH_RESULTS = 3
 # One try per backend, in order, all inside SEARCH_TOTAL_TIMEOUT_SECONDS.
-# Measured from this network (2026-12-05, 3 queries each): duckduckgo and brave
-# fail fast (~0.3-0.6 s, "No results"); bing 2/3 ok but 2.9-4.5 s; "auto" (ddgs
-# races several engines) 3/3 ok in 3.1-3.7 s. So: fast primary, reliable retry.
-SEARCH_BACKENDS = ("duckduckgo", "auto")
+# Primary: Tavily (TAVILY_API_KEY), basic depth — live test 2026-12-05: 1.5-1.9 s,
+# 3 results. Fallback: ddgs "auto" (races several engines; 3/3 ok in 3.1-3.7 s on
+# this network, while ddgs duckduckgo/brave alone failed). Gemini Google Search
+# grounding was rejected: not available on the free tier (429 on our key).
+SEARCH_BACKENDS = ("tavily", "ddgs:auto")
 SEARCH_TOTAL_TIMEOUT_SECONDS = 4.0
 SEARCH_TIMEOUT_SECONDS = 3  # per HTTP request inside ddgs
+TAVILY_TIMEOUT_SECONDS = 3
+TAVILY_SEARCH_DEPTH = "basic"
+SEARCH_SNIPPET_CHARS = 400
 # Calculator safety caps (no eval; AST only).
 CALC_MAX_EXPR_CHARS = 200
 CALC_MAX_EXPONENT = 100
@@ -126,6 +130,9 @@ TRIVIAL_MAX_WORDS = 15
 # Tier mapping. T2 is for risk only; complex but low-risk questions go to T1.
 T2_MIN_RISK = 0.6
 T1_MIN_COMPLEXITY = 0.3
+# A clean calculator result goes to T0 (small model just phrases the number) unless
+# the question is this complex.
+T0_CALC_MAX_COMPLEXITY = 0.6
 
 # Confidence / escalation.
 CONFIDENCE_THRESHOLD = 0.7   # T0, T1
@@ -148,6 +155,15 @@ IDK_CONFIDENCE_CAP = EVIDENCE_SIGNALS["idk"]
 # the retrieved chunks, or the best chunk's cosine similarity is below the floor.
 RETRIEVAL_MIN_TERM_COVERAGE = 0.6
 RETRIEVAL_MIN_SIMILARITY = 0.35
+
+# Escalation by cause. Low confidence because evidence is missing (these signals) is
+# not fixed by a bigger model: escalate the EVIDENCE instead — widen retrieval to
+# EVIDENCE_RETRIEVAL_K chunks or retry search on the backup source first — rerun the
+# answer at the same tier, then stop (stop reason "missing_evidence" if still missing).
+# Every other low-confidence cause (truncation, hedging, low self-rating, verifier
+# rejection, "I don't know") moves up a tier.
+EVIDENCE_CAUSES = ("retrieval_weak", "search_failed")
+EVIDENCE_RETRIEVAL_K = 8
 # Stop escalating / repairing once the request has spent this long.
 LATENCY_BUDGET_MS = 15_000
 # run(strictness=...) adds this much to every threshold; thresholds cap at 0.99.

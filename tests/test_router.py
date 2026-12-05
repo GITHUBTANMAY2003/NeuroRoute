@@ -18,7 +18,7 @@ def answer_with(conf, text="Answer text.", ms=200.0):
 class World:
     """Mocks the estimator, every answer call, the verifier and the components."""
 
-    def __init__(self, monkeypatch, estimate: Estimate, answers, verdicts=None):
+    def __init__(self, monkeypatch, estimate: Estimate, answers, verdicts=None, retrievals=None, searches=None):
         self.answer_calls: list[dict] = []
         self.verify_calls: list[dict] = []
         self.retrieve_calls = 0
@@ -27,6 +27,11 @@ class World:
         self._answers = list(answers)
         self._verdicts = list(verdicts or [])
         self.estimate_calls = 0
+        # Per-call results (last one repeats): scored chunks, and search result lists.
+        self._retrievals = list(retrievals or [[("[NovaPay Refund Policy] Card refunds within 45 days.", 0.8)]])
+        self._searches = list(searches or [["result — snippet (https://x)"]])
+        self.retrieve_ks: list[int] = []
+        self.search_backends: list = []
 
         def fake_estimate(query, has_image, trace):
             self.estimate_calls += 1
@@ -45,11 +50,14 @@ class World:
 
         def fake_retrieve(q, k=3):
             self.retrieve_calls += 1
-            return [("[NovaPay Refund Policy] Card refunds within 45 days.", 0.8)]
+            self.retrieve_ks.append(k)
+            return self._retrievals.pop(0) if len(self._retrievals) > 1 else self._retrievals[0]
 
-        def fake_search(q, n=3):
+        def fake_search(q, n=3, backends=None):
             self.search_calls += 1
-            return ["result — snippet (https://x)"]
+            self.search_backends.append(backends)
+            res = self._searches.pop(0) if len(self._searches) > 1 else self._searches[0]
+            return res, ("tavily" if backends is None else backends[0]) if res else ""
 
         def fake_vision(img, q):
             self.vision_calls += 1
@@ -59,7 +67,7 @@ class World:
         monkeypatch.setattr(executor, "groq_chat", fake_answer)
         monkeypatch.setattr(confidence, "groq_chat", fake_verifier)
         monkeypatch.setattr(executor, "retrieve_scored", fake_retrieve)
-        monkeypatch.setattr(executor, "web_search", fake_search)
+        monkeypatch.setattr(executor, "web_search_detailed", fake_search)
         monkeypatch.setattr(executor, "describe_image", fake_vision)
 
 
@@ -298,24 +306,106 @@ def test_evidence_tie_prefers_evidence_over_rating():
     assert (conf, src) == (0.5, "search_failed")
 
 
-def test_weak_retrieval_escalates_and_records_source(monkeypatch):
-    # "Who is the CEO?" -> key term "ceo" is not in the refund chunk -> weak match.
-    World(monkeypatch, est(retrieval=True), [answer_with(0.99, "The CEO is Jane Doe.")],
-          verdicts=[{"score": 0.9, "feedback": ""}])
+WEAK = [("[NovaPay Refund Policy] Card refunds within 45 days.", 0.46)]
+CEO = [("[NovaPay Leadership] Our CEO is Ada Park.", 0.7)]
+
+
+def test_weak_retrieval_escalates_evidence_not_tier(monkeypatch):
+    # "Who is the CEO?" -> key term "ceo" is in no chunk -> weak, even after widening.
+    w = World(monkeypatch, est(retrieval=True), [answer_with(0.99, "The docs don't say who the CEO is.")],
+              retrievals=[WEAK])
     t = router.run("Who is the CEO of NovaPay?")
-    assert t.tiers_tried == ["T1_STANDARD", "T2_CRITICAL"]
+    assert t.tiers_tried == ["T0_FAST", "T0_FAST"]            # same tier, no bigger model
+    assert t.escalations == 1 and t.escalation_types == ["evidence"]
+    assert w.retrieve_ks == [3, 8]                            # widened to EVIDENCE_RETRIEVAL_K
+    assert [c["model"] for c in w.answer_calls] == [config.SMALL, config.SMALL]
+    assert t.stop_reason.startswith("missing_evidence")
     assert t.confidence == 0.5 and t.confidence_source == "retrieval_weak"
-    assert t.to_dict()["confidence_signals"]["retrieval_weak"] == 0.5
-    assert any("set by retrieval_weak" in n.note for n in t.nodes if n.name == "confidence")
+    wide = next(n for n in t.nodes if n.name == "retrieval_wide")
+    assert "k=8" in wide.note and "still weak" in wide.note
+    assert "documentation doesn't cover it" in w.answer_calls[1]["messages"][-1]["content"]
+    assert w.verify_calls == []
 
 
-def test_search_failure_lowers_confidence(monkeypatch):
-    w = World(monkeypatch, est(tool="search"), [answer_with(0.95)], verdicts=[{"score": 0.95, "feedback": ""}])
-    monkeypatch.setattr(executor, "web_search", lambda q, n=3: [])
+def test_honest_low_self_rating_on_weak_retrieval_is_still_evidence(monkeypatch):
+    # Benchmark run 2: the model said "the docs don't say" and rated itself 0.10, which was
+    # below retrieval_weak (0.50) -> the router moved up two tiers. Missing evidence must win.
+    w = World(monkeypatch, est(retrieval=True), [answer_with(0.1, "The docs don't say who the CEO is.")],
+              retrievals=[WEAK])
+    t = router.run("Who is the CEO of NovaPay?")
+    assert t.tiers_tried == ["T0_FAST", "T0_FAST"] and t.escalation_types == ["evidence"]
+    assert t.stop_reason.startswith("missing_evidence") or t.stop_reason.startswith("stopped after evidence")
+    assert all(c["model"] == config.SMALL for c in w.answer_calls)
+
+
+def test_widened_retrieval_that_finds_it_stops_confident(monkeypatch):
+    w = World(monkeypatch, est(retrieval=True), [answer_with(0.99, "a"), answer_with(0.97, "Ada Park.")],
+              retrievals=[WEAK, CEO])
+    t = router.run("Who is the CEO of NovaPay?")
+    assert t.answer == "Ada Park." and t.confidence == 0.97
+    assert t.stop_reason.startswith("confident after evidence escalation")
+    assert t.to_dict()["escalation_types"] == ["evidence"]
+
+
+def test_search_failure_retries_backup_source_first(monkeypatch):
+    w = World(monkeypatch, est(tool="search"), [answer_with(0.95, "x"), answer_with(0.9, "Launched Dec 4.")],
+              searches=[[], ["Starship flight — launched Dec 4 (https://s)"]])
     t = router.run("latest SpaceX news")
-    assert t.tiers_tried[0] == "T1_STANDARD" and t.escalations >= 1
-    assert t.confidence_source == "search_failed"
-    assert w.search_calls == 0  # replaced by the empty fake
+    assert t.tiers_tried == ["T1_STANDARD", "T1_STANDARD"] and t.escalation_types == ["evidence"]
+    assert w.search_backends == [None, ("ddgs:auto", "tavily")]  # backup source first on the retry
+    assert "Starship flight" in w.answer_calls[1]["messages"][-1]["content"]
+    assert "live search wasn't available" not in w.answer_calls[1]["messages"][-1]["content"]
+    assert t.stop_reason.startswith("confident after evidence escalation")
+    assert next(n for n in t.nodes if n.name == "tool:search_retry").note.endswith("via ddgs:auto")
+
+
+def test_search_failure_twice_stops_missing_evidence(monkeypatch):
+    w = World(monkeypatch, est(tool="search"), [answer_with(0.95, "I couldn't check live sources.")],
+              searches=[[]])
+    t = router.run("latest SpaceX news")
+    assert t.tiers_tried == ["T1_STANDARD", "T1_STANDARD"] and t.escalations == 1
+    assert t.stop_reason.startswith("missing_evidence") and t.confidence_source == "search_failed"
+    assert "even after retrying the backup search source" in w.answer_calls[1]["messages"][-1]["content"]
+    assert all(c["model"] == config.LARGE for c in w.answer_calls)
+
+
+def test_evidence_escalation_at_t2_skips_repair(monkeypatch):
+    w = World(monkeypatch, est(risk=0.9, retrieval=True), [answer_with(0.9, "a"), answer_with(0.9, "b")],
+              verdicts=[{"score": 0.95, "feedback": ""}], retrievals=[WEAK])
+    t = router.run("Can I sue NovaPay over the CEO?")
+    assert t.tiers_tried == ["T2_CRITICAL", "T2_CRITICAL"] and t.escalation_types == ["evidence"]
+    assert not any(n.name == "answer_repair" for n in t.nodes)   # no repair for missing data
+    assert len(w.verify_calls) == 2 and t.stop_reason.startswith("missing_evidence")
+
+
+def test_low_self_rating_with_strong_evidence_moves_up_a_tier(monkeypatch):
+    w = World(monkeypatch, est(retrieval=True), [answer_with(0.2, "unsure"), answer_with(0.95, "ok")],
+              retrievals=[[("[NovaPay Refund Policy] CEO Ada Park.", 0.8)]])
+    t = router.run("Who is the CEO of NovaPay?")
+    # Evidence is fine (strong retrieval); the self-rating 0.2 is the cause -> bigger model.
+    assert t.tiers_tried == ["T0_FAST", "T1_STANDARD"] and t.escalation_types == ["tier"]
+    assert w.retrieve_ks == [3]  # retrieval reused at T1, not re-run
+
+
+def test_truncation_moves_up_a_tier(monkeypatch):
+    big = LLMResult("long answer cut off", 300, 256, 200.0, True, None)  # tokens_out == T0 max_tokens
+    w = World(monkeypatch, est(), [big, answer_with(0.9, "complete")])
+    t = router.run("q")
+    assert t.tiers_tried == ["T0_FAST", "T1_STANDARD"] and t.escalation_types == ["tier"]
+    assert w.answer_calls[1]["model"] == config.LARGE
+
+
+def test_clean_calc_goes_to_t0(monkeypatch):
+    w = World(monkeypatch, est(complexity=0.27, tool="calc"), [answer_with(0.99, "17% of 2340 is 397.8.")])
+    t = router.run("What is 17% of 2340?")
+    assert t.tiers_tried == ["T0_FAST"] and w.answer_calls[0]["model"] == config.SMALL
+    assert "Calculator: 17% of 2340 = 397.8" in w.answer_calls[0]["messages"][-1]["content"]
+
+
+def test_word_problem_calc_stays_t1(monkeypatch):
+    w = World(monkeypatch, est(complexity=0.27, tool="calc"), [answer_with(0.99, "$30")])
+    t = router.run("A shirt costs $40 and is discounted by 25 percent. What is the sale price?")
+    assert t.tiers_tried == ["T1_STANDARD"] and w.answer_calls[0]["model"] == config.LARGE
 
 
 def test_hedging_at_t1_escalates(monkeypatch):

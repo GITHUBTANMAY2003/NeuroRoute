@@ -117,6 +117,11 @@ def body() -> None:
             b.metric("Total escalations", nr_all["escalations"])
             a.metric("Judge call rate", f"{100 * nr_all['judge_call_rate']:.0f}%")
             b.metric("Grading errors", sum(s["grade_errors"] for s in systems.values()))
+            by_type = nr_all.get("escalations_by_type", {})
+            if by_type:
+                st.caption("Escalations by type: " + ", ".join(
+                    f"{k} {v}" for k, v in sorted(by_type.items())) +
+                    " (evidence = wider retrieval / backup search at the same tier; tier = bigger model)")
             src = nr_all.get("confidence_sources", {})
             st.caption("Final confidence set by: " + ", ".join(f"{k} {v}" for k, v in sorted(
                 src.items(), key=lambda kv: -kv[1])))

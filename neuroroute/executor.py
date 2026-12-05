@@ -17,7 +17,7 @@ from neuroroute import config
 from neuroroute.clients import groq_chat
 from neuroroute.confidence import CONFIDENCE_INSTRUCTION, split_answer
 from neuroroute.components.retrieval import retrieve_scored, term_coverage
-from neuroroute.components.tools import calculator, web_search
+from neuroroute.components.tools import calculator, web_search_detailed
 from neuroroute.components.vision import describe_image
 from neuroroute.graph import Graph, Node, Tier
 from neuroroute.trace import NodeRecord, Trace, cost_of
@@ -85,6 +85,14 @@ NOTE_VISION_DOWN = (
 NOTE_KB_EMPTY = (
     "The NovaPay knowledge base returned nothing. If the answer needs NovaPay-specific details, say "
     "you don't have them instead of guessing."
+)
+NOTE_KB_MISSING = (
+    "Even after a wider search, the NovaPay knowledge base has no passage that covers this question. "
+    "Say clearly that the NovaPay documentation doesn't cover it; do not guess or invent details."
+)
+NOTE_SEARCH_STILL_DOWN = (
+    "Live search found nothing, even after retrying the backup search source. Answer from your own "
+    "knowledge and say clearly that you could not verify current information."
 )
 
 
@@ -182,11 +190,11 @@ def _run_tool(node: Node, query: str, trace: Trace, ctx: dict) -> None:
             ctx["calc"] = (expr, result)
             _record(trace, "tool:calc", node, ms, f"{expr} = {result}")
     elif tool == "search":
-        results = web_search(query.strip(), n=config.SEARCH_RESULTS)
+        results, backend = web_search_detailed(query.strip(), n=config.SEARCH_RESULTS)
         ms = (time.perf_counter() - start) * 1000
         if results:
             ctx["search"] = results
-            _record(trace, "tool:search", node, ms, f"{len(results)} results")
+            _record(trace, "tool:search", node, ms, f"{len(results)} results via {backend}")
         else:
             ctx["search_failed"] = True
             ctx["notes"].append(NOTE_SEARCH_DOWN)
@@ -266,6 +274,53 @@ def execute(graph: Graph, query: str, image: bytes | None, trace: Trace, ctx: di
         # "verify" is run by the router's confidence step.
     trace.answer = answer
     return answer
+
+
+def _retrieval_is_weak(ctx: dict) -> bool:
+    return (not ctx.get("chunks")
+            or ctx.get("retrieval_coverage", 1.0) < config.RETRIEVAL_MIN_TERM_COVERAGE
+            or ctx.get("retrieval_best", 1.0) < config.RETRIEVAL_MIN_SIMILARITY)
+
+
+def widen_evidence(cause: str, query: str, trace: Trace, ctx: dict) -> str:
+    """Evidence escalation: fetch more evidence instead of calling a bigger model.
+
+    retrieval_weak -> retrieve config.EVIDENCE_RETRIEVAL_K chunks; search_failed -> retry
+    search with the backup source first. Updates ctx in place (the next execute() reuses
+    it), records a trace node, and returns a one-line description.
+    """
+    start = time.perf_counter()
+    if cause == "retrieval_weak":
+        k = config.EVIDENCE_RETRIEVAL_K
+        scored = retrieve_scored(query, k=k)
+        ms = (time.perf_counter() - start) * 1000
+        if scored:
+            ctx["chunks"] = [c for c, _ in scored]
+            ctx["retrieval_best"] = scored[0][1]
+            ctx["retrieval_coverage"] = term_coverage(query, ctx["chunks"])
+        weak = _retrieval_is_weak(ctx)
+        if weak and NOTE_KB_MISSING not in ctx["notes"]:
+            ctx["notes"].append(NOTE_KB_MISSING)
+        desc = (f"widened retrieval to k={k}: best sim {ctx.get('retrieval_best', 0):.2f}, term coverage "
+                f"{ctx.get('retrieval_coverage', 0):.2f}" + (" — still weak" if weak else " — now strong"))
+        trace.nodes.append(NodeRecord("retrieval_wide", "retrieval", None, 0, 0, ms, 0.0, f"evidence: {desc}"))
+        return desc
+    if cause == "search_failed":
+        backends = tuple(config.SEARCH_BACKENDS[1:]) + tuple(config.SEARCH_BACKENDS[:1])  # backup first
+        results, backend = web_search_detailed(query.strip(), n=config.SEARCH_RESULTS, backends=backends)
+        ms = (time.perf_counter() - start) * 1000
+        if results:
+            ctx["search"] = results
+            ctx["search_failed"] = False
+            ctx["notes"] = [n for n in ctx["notes"] if n != NOTE_SEARCH_DOWN]
+            desc = f"retried search, backup source first: {len(results)} results via {backend}"
+        else:
+            ctx["notes"] = [n for n in ctx["notes"] if n != NOTE_SEARCH_DOWN]
+            ctx["notes"].append(NOTE_SEARCH_STILL_DOWN)
+            desc = "retried search, backup source first: still nothing"
+        trace.nodes.append(NodeRecord("tool:search_retry", "tool", None, 0, 0, ms, 0.0, f"evidence: {desc}"))
+        return desc
+    raise ValueError(f"not an evidence cause: {cause}")
 
 
 def repair(graph: Graph, query: str, trace: Trace, ctx: dict, previous: str, feedback: str) -> str:

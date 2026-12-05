@@ -42,6 +42,16 @@ def test_summary_math():
 
 # --- More summary coverage ------------------------------------------------------
 
+def test_escalations_by_type():
+    a = row("a", "neuroroute", True, 1, 0, esc=1)
+    a["trace"]["escalation_types"] = ["evidence"]
+    b = row("b", "neuroroute", True, 1, 0, esc=2)
+    b["trace"]["escalation_types"] = ["tier", "evidence"]
+    c = row("c", "neuroroute", True, 1, 0, esc=1)  # old rows without types count as tier
+    s = summarize([a, b, c])["systems"]["neuroroute"]
+    assert s["escalations_by_type"] == {"evidence": 2, "tier": 2} and s["escalations"] == 4
+
+
 def test_p95_nearest_rank():
     assert p95([]) == 0.0
     assert p95([5.0]) == 5.0

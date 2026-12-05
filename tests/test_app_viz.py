@@ -91,3 +91,25 @@ def test_figures_build():
     assert [tr.name for tr in acc.data] == ["NeuroRoute", "Fixed"] and acc.data[1].y == (50.0,)
     tiers = viz.tier_distribution(s["tier_distribution"])
     assert list(tiers.data[0].y) == [3, 0, 1]
+
+
+def test_evidence_escalation_labels():
+    t = {"tiers_tried": ["T0_FAST", "T0_FAST"], "escalations": 1, "escalation_types": ["evidence"],
+         "confidence": 0.5, "confidence_source": "retrieval_weak", "stop_reason": "missing_evidence: ...",
+         "nodes": [
+             node("estimator_rules", "estimator", note="judge skipped"),
+             node("retrieval", "retrieval", ms=90, note="3 chunks (weak match)"),
+             node("answer", "answer", "openai/gpt-oss-20b", 500, 0.00005, "T0_FAST low"),
+             node("confidence", "confidence", note="0.50 set by retrieval_weak < 0.70: evidence escalation at "
+                                                   "T0_FAST (widened retrieval to k=8: ... still weak)"),
+             node("retrieval_wide", "retrieval", ms=80, note="evidence: widened retrieval to k=8"),
+             node("retrieval", "retrieval", note="reused from T0_FAST (no new call)"),
+             node("answer", "answer", "openai/gpt-oss-20b", 500, 0.00005, "T0_FAST low"),
+             node("confidence", "confidence", note="missing_evidence: 0.50 set by retrieval_weak < 0.70")]}
+    dot = viz.pipeline_dot(t)
+    assert "↻ get more evidence" in dot and 'label=" more evidence"' in dot
+    assert "T0 Fast · with more evidence" in dot
+    assert viz.escalation_steps(t)[0].startswith("0.50 set by retrieval_weak")
+    (r,) = viz.escalated_rows([{"id": "u", "category": "novapay_uncovered", "system": "neuroroute",
+                                "query": "CEO?", "correct": True, "trace": t}])
+    assert r["type"] == "evidence" and r["path"] == "T0 Fast → T0 Fast"

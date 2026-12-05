@@ -1,0 +1,29 @@
+{
+  "grader": "gemini-3.5-flash-lite",
+  "systems": {
+    "neuroroute": {
+      "n": 50,
+      "qwen_correct": 46,
+      "gemini_correct": 49,
+      "qwen_accuracy": 0.92,
+      "gemini_accuracy": 0.98
+    },
+    "fixed": {
+      "n": 50,
+      "qwen_correct": 44,
+      "gemini_correct": 45,
+      "qwen_accuracy": 0.88,
+      "gemini_accuracy": 0.9
+    }
+  },
+  "agreement": {
+    "n": 100,
+    "agree": 94,
+    "rate": 0.94,
+    "both_correct": 89,
+    "both_wrong": 5,
+    "qwen_only": 1,
+    "gemini_only": 5,
+    "kappa": 0.595
+  }
+}

@@ -43,7 +43,7 @@ def rules_note(trace: dict) -> str:
 
 def escalation_steps(trace: dict) -> list[str]:
     """Human-readable reasons for each escalation, in order."""
-    return [n["note"] for n in trace["nodes"] if n["kind"] == "confidence" and "escalate" in n["note"]]
+    return [n["note"] for n in trace["nodes"] if n["kind"] == "confidence" and "escalat" in n["note"]]
 
 
 def savings_pct(ours: float, theirs: float) -> float | None:
@@ -97,8 +97,10 @@ def _confidence_label(note: str) -> tuple[str, str]:
     scores = re.findall(r"([\d.]+) set by (\w+)", note)
     m = scores[-1] if scores else None  # after a repair, the last score is the final one
     score = f"{m[0]} · {m[1]}" if m else ""
+    if "evidence escalation" in note:
+        return f"<<B>↻ get more evidence</B><BR/><FONT POINT-SIZE='10'>{_esc(score)}</FONT>>", CRITICAL
     if "escalate" in note:
-        return f"<<B>✕ escalate</B><BR/><FONT POINT-SIZE='10'>{_esc(score)}</FONT>>", CRITICAL
+        return f"<<B>✕ escalate tier</B><BR/><FONT POINT-SIZE='10'>{_esc(score)}</FONT>>", CRITICAL
     if note.startswith("confident"):
         return f"<<B>✓ confident</B><BR/><FONT POINT-SIZE='10'>{_esc(score)}</FONT>>", GOOD
     return f"<<B>■ stop</B><BR/><FONT POINT-SIZE='10'>{_esc(score)}</FONT>>", INK_2
@@ -116,6 +118,8 @@ def pipeline_dot(trace: dict) -> str:
             continue
         if len(groups) == 1 or groups[-1][0] == "_closed":
             label = tier_name(tiers[attempt]) if attempt < len(tiers) else "Run"
+            if attempt > 0 and attempt < len(tiers) and tiers[attempt] == tiers[attempt - 1]:
+                label += " · with more evidence"
             if groups[-1][0] == "_closed":
                 groups.pop()
             groups.append((label, []))
@@ -154,8 +158,10 @@ def pipeline_dot(trace: dict) -> str:
     order = [i for _, idxs in groups for i in idxs]
     for a, b in zip(order, order[1:]):
         attrs = ""
-        if nodes[a]["kind"] == "confidence" and "escalate" in nodes[a]["note"]:
-            attrs = f' [label=" escalate", fontname="Helvetica", fontsize=10, fontcolor="{CRITICAL}", color="{CRITICAL}", style=dashed]'
+        if nodes[a]["kind"] == "confidence" and "escalat" in nodes[a]["note"]:
+            word = "more evidence" if "evidence escalation" in nodes[a]["note"] else "escalate"
+            attrs = (f' [label=" {word}", fontname="Helvetica", fontsize=10, fontcolor="{CRITICAL}", '
+                     f'color="{CRITICAL}", style=dashed]')
         out.append(f"  n{a} -> n{b}{attrs};")
     out.append("}")
     return "\n".join(out)
@@ -200,9 +206,10 @@ def escalated_rows(results: list[dict]) -> list[dict]:
         t = r["trace"]
         if r["system"] != "neuroroute" or not t.get("escalations"):
             continue
-        reasons = [n["note"] for n in t["nodes"] if n["kind"] == "confidence" and "escalate" in n["note"]]
+        reasons = [n["note"] for n in t["nodes"] if n["kind"] == "confidence" and "escalat" in n["note"]]
         rows.append({
             "id": r["id"], "category": r["category"], "question": r["query"],
+            "type": ", ".join(t.get("escalation_types") or ["tier"] * t["escalations"]),
             "path": " → ".join(tier_name(x) for x in t["tiers_tried"]),
             "why escalated": " | ".join(reasons), "final confidence": t["confidence"],
             "set by": t.get("confidence_source", ""), "stop": t.get("stop_reason", ""),

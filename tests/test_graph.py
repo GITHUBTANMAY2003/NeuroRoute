@@ -25,10 +25,31 @@ def test_easy_is_t0_single_node():
 
 
 def test_kb_query_t1_with_retrieval():
-    g = build_graph(est(retrieval=True))
+    # A KB question of some complexity -> T1 with retrieval, answered by LARGE.
+    g = build_graph(est(complexity=0.4, retrieval=True))
     assert g.tier == Tier.T1_STANDARD
     assert kinds(g) == ["retrieval", "answer"]
     assert g.nodes[-1].model == config.LARGE
+
+
+def test_simple_kb_query_t0_with_retrieval():
+    # Low-complexity KB question -> T0 + retrieval (weak retrieval escalates the evidence).
+    g = build_graph(est(complexity=0.24, retrieval=True))
+    assert g.tier == Tier.T0_FAST
+    assert kinds(g) == ["retrieval", "answer"] and g.nodes[-1].model == config.SMALL
+
+
+@pytest.mark.parametrize("e,calc_ready,tier", [
+    (est(complexity=0.27, tool="calc"), True, Tier.T0_FAST),        # clean expression: T0 phrases it
+    (est(complexity=0.27, tool="calc"), False, Tier.T1_STANDARD),   # word problem: T1 does the math
+    (est(complexity=0.65, tool="calc"), True, Tier.T1_STANDARD),    # complex question around the number
+    (est(complexity=0.27, tool="calc", retrieval=True), True, Tier.T1_STANDARD),
+    (est(complexity=0.27, tool="calc", risk=0.7), True, Tier.T2_CRITICAL),  # risk still wins
+    (est(complexity=0.24, retrieval=True, tool="search"), False, Tier.T1_STANDARD),
+    (est(complexity=0.24, retrieval=True, risk=0.6), False, Tier.T2_CRITICAL),
+])
+def test_cheaper_routing_when_a_tool_or_kb_does_the_work(e, calc_ready, tier):
+    assert choose_tier(e, calc_ready=calc_ready) == tier
 
 
 def test_high_risk_t2_has_verify():
@@ -55,7 +76,8 @@ def test_image_only_query_routes_vision():
     (est(complexity=0.3), Tier.T1_STANDARD),
     (est(tool="calc"), Tier.T1_STANDARD),
     (est(tool="search"), Tier.T1_STANDARD),
-    (est(retrieval=True), Tier.T1_STANDARD),
+    (est(retrieval=True), Tier.T0_FAST),          # simple KB question: T0 + retrieval
+    (est(complexity=0.3, retrieval=True), Tier.T1_STANDARD),
     (est(vision=True), Tier.T0_FAST),          # vision alone doesn't raise the tier
     (est(complexity=0.7), Tier.T1_STANDARD),   # complex but low risk -> T1, not T2
     (est(complexity=0.95), Tier.T1_STANDARD),

@@ -48,7 +48,7 @@ Hackathon problem SNH-AI-02. Goal: win. Build must be done by 8 pm today (PPT + 
    - Each tier has a budget (answer model, reasoning effort, max tokens, max escalations, latency target).
 3. Executor runs nodes, recording model, tokens in/out, ms, cost for each.
 4. Confidence (evidence-based): the lowest of the answer's self-rating (in T2 the VERIFIER score instead) and evidence signals — weak retrieval match, failed live search, answer cut off at the token limit, hedging, "I don't know", empty. Self-ratings alone were 0.97–1.00 on everything, so evidence decides. The trace records which signal set the score.
-5. Escalation: below threshold → move up one tier and rerun, max 2 escalations; stop when confident or budget spent.
+5. Escalation by cause: below threshold because evidence is missing (weak retrieval, failed search) → fetch more evidence (wider retrieval / backup search) and rerun at the same tier once, then stop honestly ("missing_evidence") — a bigger model can't create missing data. Any other cause (truncation, hedging, low self-rating, verifier rejection) → move up one tier. Max 2 escalations; stop when confident or budget spent.
 6. Every request returns a Trace: estimator output, graph, per-node metrics, confidence, escalations, total cost/latency, answer.
 Cost = tokens × per-million price table in config (free tier, so shown as "equivalent $").
 

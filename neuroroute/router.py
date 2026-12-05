@@ -20,7 +20,7 @@ from neuroroute import config
 from neuroroute.components.retrieval import warm_up as _warm_retrieval
 from neuroroute.confidence import evidence_confidence, verify_detailed
 from neuroroute.estimator import estimate
-from neuroroute.executor import context_text, execute, new_context, repair
+from neuroroute.executor import context_text, execute, extract_expression, new_context, repair, widen_evidence
 from neuroroute.graph import Graph, Tier, build_graph, choose_tier
 from neuroroute.trace import NodeRecord, Trace
 
@@ -49,11 +49,13 @@ def _describe(conf: float, source: str, signals: dict) -> str:
 
 
 def _confidence(graph: Graph, query: str, answer: str, trace: Trace, ctx: dict, threshold: float,
-                start: float) -> tuple[str, float, str, str, dict]:
+                start: float, allow_repair: bool = True) -> tuple[str, float, str, str, dict]:
     """(final answer, confidence, description, source signal, all signals) for one tier.
 
     Confidence = the lowest of the self-rating (or, in T2, the verifier score) and every
     evidence signal that fired (weak retrieval, failed search, truncation, hedging...).
+    A T2 repair pass only runs when allowed and the low score isn't missing evidence
+    (a better-worded answer can't fix missing data; evidence escalation handles that).
     """
     rating = ctx.get("rating_json", "")
     if not any(n.kind == "verify" for n in graph.nodes):
@@ -64,7 +66,7 @@ def _confidence(graph: Graph, query: str, answer: str, trace: Trace, ctx: dict, 
     conf, source, signals = evidence_confidence(answer, rating, ctx, verdict.score if verdict.ok else None)
     if not verdict.ok:
         return answer, conf, "verifier failed; " + _describe(conf, source, signals), source, signals
-    if conf >= threshold:
+    if conf >= threshold or any(c in signals for c in config.EVIDENCE_CAUSES) or not allow_repair:
         return answer, conf, _describe(conf, source, signals), source, signals
     if _elapsed_ms(trace, start) >= config.LATENCY_BUDGET_MS:
         return answer, conf, _describe(conf, source, signals) + "; no repair (latency budget)", source, signals
@@ -81,42 +83,74 @@ def _confidence(graph: Graph, query: str, answer: str, trace: Trace, ctx: dict, 
             source2, signals2)
 
 
+def _stop(trace: Trace, reason: str) -> None:
+    trace.stop_reason = reason
+    _note(trace, reason)
+
+
 def run(query: str, image: bytes | None = None, strictness: float = 0.0) -> Trace:
+    """estimate -> tier -> graph -> execute -> confidence -> escalate by cause / stop.
+
+    Low confidence caused by missing evidence (weak retrieval, failed search) gets ONE
+    evidence escalation: widen retrieval / retry search, rerun the answer at the same
+    tier, then stop ("missing_evidence" if it's still missing). Any other cause moves up
+    one tier (max MAX_ESCALATIONS escalations in total).
+    """
     start = time.perf_counter()
     trace = Trace(query=query, has_image=image is not None)
     e = estimate(query, image is not None, trace)
-    tier = choose_tier(e)
+    calc_ready = e.needs_tool == "calc" and extract_expression(query) is not None
+    tier = choose_tier(e, calc_ready=calc_ready)
     ctx = new_context()
     answer, conf = "", 0.0
+    evidence_done = False
 
     while True:
         trace.tiers_tried.append(tier.value)
         graph = build_graph(e, tier)  # same flags, the tier's budget
         answer = execute(graph, query, image, trace, ctx)
         threshold = threshold_for(tier, strictness)
-        answer, conf, how, source, signals = _confidence(graph, query, answer, trace, ctx, threshold, start)
+        answer, conf, how, source, signals = _confidence(
+            graph, query, answer, trace, ctx, threshold, start, allow_repair=not evidence_done)
         trace.confidence_source, trace.confidence_signals = source, signals
         verified = any(n.kind == "verify" for n in graph.nodes)
+        # Missing evidence explains a low score even when another signal is lower: an
+        # honest "I don't have that" self-rating of 0.1 on a weak retrieval is still caused
+        # by the missing data, so escalate the evidence, not the tier.
+        evidence_cause = next((c for c in config.EVIDENCE_CAUSES if c in signals), None)
+        missing_evidence = evidence_cause is not None
 
         if conf >= threshold:
-            trace.stop_reason = f"confident: {how} >= {threshold:.2f} at {tier.value}"
-            _note(trace, trace.stop_reason)
+            after = " after evidence escalation" if evidence_done else ""
+            _stop(trace, f"confident{after}: {how} >= {threshold:.2f} at {tier.value}")
             break
-        if verified:  # T2 already had its repair pass
-            trace.stop_reason = f"stopped after verification: {how} < {threshold:.2f}"
-            _note(trace, trace.stop_reason)
+        if evidence_done:  # evidence escalation already ran: answer honestly and stop
+            label = "missing_evidence" if missing_evidence else "stopped after evidence escalation"
+            _stop(trace, f"{label}: {how} < {threshold:.2f} at {tier.value}")
             break
-        nxt = tier.next()
-        if nxt is None or trace.escalations >= config.MAX_ESCALATIONS:
-            trace.stop_reason = f"max escalations: {how} < {threshold:.2f} at {tier.value}"
-            _note(trace, trace.stop_reason)
+        if trace.escalations >= config.MAX_ESCALATIONS:
+            _stop(trace, f"max escalations: {how} < {threshold:.2f} at {tier.value}")
             break
         if _elapsed_ms(trace, start) >= config.LATENCY_BUDGET_MS:
-            trace.stop_reason = f"latency budget ({config.LATENCY_BUDGET_MS / 1000:.0f} s): {how} < {threshold:.2f}"
-            _note(trace, trace.stop_reason)
+            _stop(trace, f"latency budget ({config.LATENCY_BUDGET_MS / 1000:.0f} s): {how} < {threshold:.2f}")
+            break
+        if missing_evidence:
+            desc = widen_evidence(evidence_cause, query, trace, ctx)
+            _note(trace, f"{how} < {threshold:.2f}: evidence escalation at {tier.value} ({desc})")
+            trace.escalations += 1
+            trace.escalation_types.append("evidence")
+            evidence_done = True
+            continue  # same tier, more evidence
+        if verified:  # T2 already had its repair pass
+            _stop(trace, f"stopped after verification: {how} < {threshold:.2f}")
+            break
+        nxt = tier.next()
+        if nxt is None:
+            _stop(trace, f"top tier: {how} < {threshold:.2f} at {tier.value}")
             break
         _note(trace, f"{how} < {threshold:.2f}: escalate {tier.value} -> {nxt.value}")
         trace.escalations += 1
+        trace.escalation_types.append("tier")
         tier = nxt
 
     trace.confidence = conf

@@ -50,11 +50,24 @@ class Graph:
         return [n.label() for n in self.nodes]
 
 
-def choose_tier(e: Estimate) -> Tier:
-    """T2 only for risk; complex but low-risk questions go to T1 (with more reasoning)."""
+def choose_tier(e: Estimate, calc_ready: bool = False) -> Tier:
+    """T2 only for risk; complex but low-risk questions go to T1 (with more reasoning).
+
+    Cheaper when a tool or the KB does the work:
+    - calc_ready (the calculator can evaluate a clean expression from the question) and
+      nothing else needed -> T0: the small model only phrases the computed number.
+    - a low-complexity KB question with no tool -> T0 + retrieval; if retrieval turns out
+      weak, the router escalates the evidence (wider retrieval), not the tier.
+    """
     if e.risk >= config.T2_MIN_RISK:
         return Tier.T2_CRITICAL
-    if e.complexity >= config.T1_MIN_COMPLEXITY or e.needs_retrieval or e.needs_tool != "none":
+    simple = e.complexity < config.T1_MIN_COMPLEXITY
+    if (calc_ready and e.needs_tool == "calc" and not e.needs_retrieval
+            and e.complexity < config.T0_CALC_MAX_COMPLEXITY):
+        return Tier.T0_FAST
+    if e.needs_retrieval and e.needs_tool == "none" and simple:
+        return Tier.T0_FAST
+    if not simple or e.needs_retrieval or e.needs_tool != "none":
         return Tier.T1_STANDARD
     return Tier.T0_FAST
 

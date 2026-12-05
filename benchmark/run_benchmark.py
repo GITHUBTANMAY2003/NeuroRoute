@@ -62,6 +62,9 @@ def _system_summary(rows: list[dict]) -> dict:
         "start_tier_distribution": dict(Counter(r["trace"]["tiers_tried"][0] for r in rows if r["trace"]["tiers_tried"])),
         "escalations": sum(escalations),
         "queries_escalated": sum(1 for e in escalations if e > 0),
+        "escalations_by_type": dict(Counter(
+            kind for r in rows for kind in (r["trace"].get("escalation_types")
+                                            or ["tier"] * r["trace"].get("escalations", 0)))),
         "judge_call_rate": round(sum(1 for r in rows if r["trace"].get("judge_ran")) / len(rows), 4) if rows else 0.0,
         "confidence_sources": dict(Counter(r["trace"].get("confidence_source") or "-" for r in rows)),
         "accuracy_by_category": {

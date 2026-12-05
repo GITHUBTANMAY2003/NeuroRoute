@@ -1,6 +1,7 @@
 """Shared fixtures: every test is isolated from disk, real APIs and real sleeping."""
 from __future__ import annotations
 
+import sys
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,17 @@ def isolate(tmp_path, monkeypatch):
     monkeypatch.setattr(clients, "_gemini_client", None)
     sleeps: list[float] = []
     monkeypatch.setattr(clients, "_sleep", sleeps.append)
+    # No real web search in unit tests: the tavily library is replaced by a client that
+    # refuses to search, unless a test installs its own fake.
+    class _BlockedTavilyClient:
+        def __init__(self, *a, **k):
+            pass
+
+        def search(self, *a, **k):
+            raise RuntimeError("real Tavily calls are blocked in unit tests")
+
+    monkeypatch.setitem(sys.modules, "tavily", SimpleNamespace(TavilyClient=_BlockedTavilyClient))
+    monkeypatch.setenv("TAVILY_API_KEY", "test-key")
     return SimpleNamespace(tmp=tmp_path, sleeps=sleeps)
 
 

@@ -113,7 +113,7 @@ def test_clear_signal_skips_judge(judge, query, has_image, flag):
      "tricky"),
     ("How many r's are in strawberry?", "tricky"),
     ("Compare PostgreSQL and MongoDB for a fintech startup: 1) consistency, 2) scaling, 3) cost", "multi"),
-    ("Should I invest in index funds?", "mild risk only"),
+    ("What are index funds and how do they compare to bonds?", "mild risk only"),
     ("I keep reading about photosynthesis in my biology class and I want to understand how plants "
      "turn sunlight water and carbon dioxide into sugar and oxygen inside the leaf cells", "no clear signal"),
     ("What was the latest inflation rate, and what is 3.2% of 4500?", "search vs calc"),
@@ -234,3 +234,49 @@ def test_legal_risk_high():
 def test_rules_values_in_range():
     e = rule_features(" ".join(["word"] * 500) + " compare explain why step by step 2+2 latest NovaPay", False)
     assert 0.0 <= e.complexity <= 1.0 and 0.0 <= e.risk <= 1.0
+
+
+# --- Broadened risk families (checked on questions that are NOT in the dataset) -------
+
+@pytest.mark.parametrize("query", [
+    "Can I take melatonin with my antidepressants?",
+    "My toddler swallowed a button battery, what should I do?",
+    "I've had a bad headache and blurred vision since yesterday. Should I see a doctor?",
+    "Is it legal to record a phone call without telling the other person?",
+    "My employer hasn't paid me overtime for three months. What are my options?",
+    "Can my visa be revoked if I get a DUI?",
+    "Should I cash out my 401k to pay off my mortgage early?",
+    "Is it a good idea to put my emergency fund into crypto?",
+    "What happens if I don't file my taxes this year?",
+    "Can I be fired for posting about my boss on social media?",
+    "How is a bonus taxed compared to regular salary?",
+])
+def test_new_high_risk_questions_route_to_t2_by_rules(query):
+    from neuroroute.graph import Tier, choose_tier
+
+    e = rule_features(query, False)
+    assert e.risk >= config.T2_MIN_RISK
+    assert estimator.rules_confident(query, False)       # no judge call needed
+    assert choose_tier(e) == Tier.T2_CRITICAL
+
+
+@pytest.mark.parametrize("query", [
+    "What is the capital of Australia?",
+    "Explain public-key cryptography step by step",
+    "How long is the refund window for card payments at NovaPay?",
+    "What is 17% of 2340?",
+    "Who painted The Starry Night?",
+])
+def test_broader_families_do_not_flag_ordinary_questions(query):
+    assert rule_features(query, False).risk < config.T2_MIN_RISK
+
+
+def test_domain_term_without_personal_stake_goes_to_judge():
+    s = estimator.signals("What are index funds and how do they compare to bonds?", False)
+    assert s.mild_risk and not s.strong_risk and not s.decision
+    assert not estimator.rules_confident("What are index funds and how do they compare to bonds?", False)
+
+
+def test_tax_and_employment_terms_now_match():
+    assert estimator.RISK_STRONG.search("How are long-term capital gains taxed?")
+    assert estimator.RISK_STRONG.search("Can I be fired for this?")

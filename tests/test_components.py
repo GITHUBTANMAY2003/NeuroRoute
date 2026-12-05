@@ -51,6 +51,7 @@ def test_calculator_rejects_bad_or_huge(expr):
 
 
 # --- Web search ---------------------------------------------------------------
+# conftest blocks real Tavily calls; these tests install fakes for both backends.
 
 class _FakeDDGS:
     def __init__(self, results=None, exc=None, **_):
@@ -66,9 +67,23 @@ def _install_ddgs(monkeypatch, factory):
     monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS=factory))
 
 
+class _FakeTavilyClient:
+    calls: list[dict] = []
+    response: dict | Exception = {}
+
+    def __init__(self, api_key):
+        self.api_key = api_key
+
+    def search(self, query, **kwargs):
+        _FakeTavilyClient.calls.append({"query": query, **kwargs})
+        if isinstance(_FakeTavilyClient.response, Exception):
+            raise _FakeTavilyClient.response
+        return _FakeTavilyClient.response
+
+
 def test_search_failure_returns_empty(monkeypatch):
     _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(exc=RuntimeError("ratelimited")))
-    assert web_search("anything") == []
+    assert web_search("anything") == []  # Tavily blocked + ddgs raises
 
 
 def test_search_constructor_failure_returns_empty(monkeypatch):
@@ -82,6 +97,58 @@ def test_search_constructor_failure_returns_empty(monkeypatch):
 def test_search_no_results_returns_empty(monkeypatch):
     _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(results=None))
     assert web_search("anything") == []
+
+
+def test_tavily_is_primary_basic_depth_short_timeout(monkeypatch):
+    calls = []
+
+    def fake_tavily(query, n):
+        calls.append((query, n))
+        return ["T — B (https://t)"]
+
+    monkeypatch.setattr(tools, "_tavily", fake_tavily)
+    _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(exc=AssertionError("ddgs must not run")))
+    results, backend = tools.web_search_detailed("latest news")
+    assert results == ["T — B (https://t)"] and backend == "tavily" and calls == [("latest news", 3)]
+    assert config.SEARCH_BACKENDS[0] == "tavily" and config.TAVILY_SEARCH_DEPTH == "basic"
+    assert config.TAVILY_TIMEOUT_SECONDS <= 3
+
+
+def test_tavily_client_call_and_formatting(monkeypatch):
+    monkeypatch.setitem(sys.modules, "tavily", SimpleNamespace(TavilyClient=_FakeTavilyClient))
+    _FakeTavilyClient.calls = []
+    _FakeTavilyClient.response = {"results": [
+        {"title": "A", "content": "x " * 400, "url": "https://a"},
+        {"title": "A", "content": "dup", "url": "https://a"},
+        {"title": "B", "content": "b", "url": "https://b"}]}
+    out = tools._tavily("q", 3)
+    assert [r.split(" — ")[0] for r in out] == ["A", "B"]          # deduped by url
+    assert len(out[0]) < config.SEARCH_SNIPPET_CHARS + 40            # snippet capped
+    call = _FakeTavilyClient.calls[0]
+    assert call["search_depth"] == "basic" and call["max_results"] == 3
+    assert call["timeout"] == config.TAVILY_TIMEOUT_SECONDS
+
+
+def test_tavily_without_key_returns_empty(monkeypatch):
+    monkeypatch.delenv("TAVILY_API_KEY", raising=False)
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *a, **k: None)
+    assert tools._tavily("q", 3) == []
+
+
+def test_falls_back_to_ddgs_auto_when_tavily_fails(monkeypatch):
+    seen = []
+
+    class D:
+        def __init__(self, **_):
+            pass
+
+        def text(self, query, max_results=3, backend="x", **_):
+            seen.append(backend)
+            return [{"title": "OK", "body": backend, "href": "https://ok"}]
+
+    _install_ddgs(monkeypatch, D)   # conftest's Tavily client refuses to search
+    results, backend = tools.web_search_detailed("q")
+    assert results == ["OK — auto (https://ok)"] and backend == "ddgs:auto" and seen == ["auto"]
 
 
 class _CountingDDGS:
@@ -100,17 +167,16 @@ def test_search_cache_hit_skips_network(monkeypatch):
     rows = [{"title": "T", "body": "B", "href": "https://x"}]
     _install_ddgs(monkeypatch, _CountingDDGS(rows))
     first = web_search("spacex news")
-    second = web_search("spacex news")
+    second, backend = tools.web_search_detailed("spacex news")
     assert first == second == ["T — B (https://x)"]
-    assert _CountingDDGS.calls == 1
+    assert _CountingDDGS.calls == 1 and backend == "cache:ddgs:auto"
 
 
 def test_search_empty_is_not_cached(monkeypatch):
     _CountingDDGS.calls = 0
     _install_ddgs(monkeypatch, _CountingDDGS([]))
     assert web_search("q") == [] and web_search("q") == []
-    # each search tries every backend once; nothing was cached in between
-    assert _CountingDDGS.calls == 2 * len(config.SEARCH_BACKENDS)
+    assert _CountingDDGS.calls == 2  # ddgs fallback tried again: nothing was cached
 
 
 def test_search_no_cache_env(monkeypatch):
@@ -122,31 +188,32 @@ def test_search_no_cache_env(monkeypatch):
     assert _CountingDDGS.calls == 2
 
 
-class _BackendDDGS:
-    """Fails on the first backend, succeeds on the second; records the order."""
-    seen: list[str] = []
+def test_custom_backend_order(monkeypatch):
+    seen = []
 
-    def __init__(self, **_):
-        pass
+    class D:
+        def __init__(self, **_):
+            pass
 
-    def text(self, query, max_results=3, backend="auto", **_):
-        _BackendDDGS.seen.append(backend)
-        if backend == config.SEARCH_BACKENDS[0]:
-            raise RuntimeError("No results found.")
-        return [{"title": "OK", "body": backend, "href": "https://ok"}]
+        def text(self, query, max_results=3, backend="x", **_):
+            seen.append(backend)
+            return [{"title": "B", "body": "b", "href": "h"}]
 
-
-def test_search_retries_second_backend(monkeypatch):
-    _BackendDDGS.seen = []
-    _install_ddgs(monkeypatch, _BackendDDGS)
-    assert web_search("q") == [f"OK — {config.SEARCH_BACKENDS[1]} (https://ok)"]
-    assert _BackendDDGS.seen == list(config.SEARCH_BACKENDS)
+    _install_ddgs(monkeypatch, D)
+    results, backend = tools.web_search_detailed("q", backends=("ddgs:auto", "tavily"))
+    assert backend == "ddgs:auto" and seen == ["auto"]
 
 
 def test_search_total_wait_is_capped(monkeypatch):
     import time as _time
 
-    class Slow:
+    def slow(query, n):
+        _time.sleep(1.0)
+        return ["late"]
+
+    monkeypatch.setattr(tools, "_tavily", slow)
+
+    class SlowD:
         def __init__(self, **_):
             pass
 
@@ -155,7 +222,7 @@ def test_search_total_wait_is_capped(monkeypatch):
             return [{"title": "late", "body": "x", "href": "h"}]
 
     monkeypatch.setattr(config, "SEARCH_TOTAL_TIMEOUT_SECONDS", 0.3)
-    _install_ddgs(monkeypatch, Slow)
+    _install_ddgs(monkeypatch, SlowD)
     start = _time.perf_counter()
     assert web_search("q") == []
     assert _time.perf_counter() - start < 0.6
@@ -163,7 +230,7 @@ def test_search_total_wait_is_capped(monkeypatch):
 
 def test_search_config():
     assert config.SEARCH_TOTAL_TIMEOUT_SECONDS == 4.0
-    assert len(config.SEARCH_BACKENDS) == 2 and config.SEARCH_BACKENDS[0] != config.SEARCH_BACKENDS[1]
+    assert config.SEARCH_BACKENDS == ("tavily", "ddgs:auto")
 
 
 def test_search_drops_duplicates(monkeypatch):

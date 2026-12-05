@@ -91,29 +91,36 @@ def calculator(expr: str) -> str:
 
 
 def web_search(query: str, n: int = 3) -> list[str]:
-    """Top-n DuckDuckGo results as 'title — snippet (url)'. [] on any error or no results.
+    """Top-n results as 'title — snippet (url)'. [] on any error or no results."""
+    return web_search_detailed(query, n)[0]
 
-    Non-empty results are disk-cached like model calls (NEUROROUTE_NO_CACHE=1 disables);
-    empty results are never cached, so a flaky search is retried next time.
+
+def web_search_detailed(query: str, n: int = 3, backends: tuple[str, ...] | None = None
+                        ) -> tuple[list[str], str]:
+    """(results, backend that answered or "" / "cache:<backend>").
+
+    Backends are tried once each, in order (default config.SEARCH_BACKENDS: Tavily, then
+    ddgs auto), all inside config.SEARCH_TOTAL_TIMEOUT_SECONDS. Non-empty results are
+    disk-cached like model calls (NEUROROUTE_NO_CACHE=1 disables); empty results are
+    never cached, so a failed search is retried next time.
     """
-    payload = {"provider": "ddgs", "query": query.strip(), "n": n}
+    backends = tuple(backends or config.SEARCH_BACKENDS)
+    payload = {"provider": "web_search", "query": query.strip(), "n": n}
     cached = cache_get_json(payload)
-    if isinstance(cached, list) and cached:
-        return cached
-    results = _search_live(query, n)
+    if isinstance(cached, dict) and cached.get("results"):
+        return list(cached["results"]), f"cache:{cached.get('backend', '?')}"
+    results, backend = _search_live(query, n, backends)
     if results:
-        cache_put_json(payload, results)
-    return results
+        cache_put_json(payload, {"results": results, "backend": backend})
+    return results, backend
 
 
 _search_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="search")
 
 
-def _search_live(query: str, n: int) -> list[str]:
-    """Try each backend once, in order, until one returns results or the total
-    budget (config.SEARCH_TOTAL_TIMEOUT_SECONDS) runs out. [] if none succeed."""
+def _search_live(query: str, n: int, backends: tuple[str, ...]) -> tuple[list[str], str]:
     deadline = time.monotonic() + config.SEARCH_TOTAL_TIMEOUT_SECONDS
-    for backend in config.SEARCH_BACKENDS:
+    for backend in backends:
         remaining = deadline - time.monotonic()
         if remaining <= 0.2:
             break
@@ -124,29 +131,63 @@ def _search_live(query: str, n: int) -> list[str]:
             future.cancel()
             continue
         if results:
-            return results
-    return []
+            return results, backend
+    return [], ""
 
 
 def _search_backend(query: str, n: int, backend: str) -> list[str]:
     try:
-        from ddgs import DDGS
-
-        # Ask for a few extra: engines sometimes return the same page twice.
-        results = DDGS(timeout=config.SEARCH_TIMEOUT_SECONDS).text(
-            query, max_results=n + 2, backend=backend) or []
-        out, seen = [], set()
-        for r in results:
-            title = (r.get("title") or "").strip()
-            body = (r.get("body") or "").strip()
-            href = (r.get("href") or "").strip()
-            key = href or (title, body)
-            if not (title or body) or key in seen:
-                continue
-            seen.add(key)
-            out.append(f"{title} — {body} ({href})" if href else f"{title} — {body}")
-            if len(out) == n:
-                break
-        return out
+        if backend == "tavily":
+            return _tavily(query, n)
+        if backend.startswith("ddgs:"):
+            return _ddgs(query, n, backend.split(":", 1)[1])
+        return _ddgs(query, n, backend)
     except Exception:  # noqa: BLE001 - any failure means "no tool output"
         return []
+
+
+def _snippet(text: str) -> str:
+    text = " ".join((text or "").split())
+    limit = config.SEARCH_SNIPPET_CHARS
+    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+
+
+def _format_results(rows: list[tuple[str, str, str]], n: int) -> list[str]:
+    out, seen = [], set()
+    for title, body, href in rows:
+        title, body, href = title.strip(), _snippet(body), href.strip()
+        key = href or (title, body)
+        if not (title or body) or key in seen:
+            continue
+        seen.add(key)
+        out.append(f"{title} — {body} ({href})" if href else f"{title} — {body}")
+        if len(out) == n:
+            break
+    return out
+
+
+def _tavily(query: str, n: int) -> list[str]:
+    import os
+
+    from dotenv import load_dotenv
+
+    load_dotenv(config.ROOT / ".env")
+    key = os.getenv("TAVILY_API_KEY", "").strip()
+    if not key:
+        return []
+    from tavily import TavilyClient
+
+    resp = TavilyClient(api_key=key).search(
+        query, search_depth=config.TAVILY_SEARCH_DEPTH, max_results=n,
+        timeout=config.TAVILY_TIMEOUT_SECONDS) or {}
+    rows = [(r.get("title") or "", r.get("content") or "", r.get("url") or "") for r in resp.get("results", [])]
+    return _format_results(rows, n)
+
+
+def _ddgs(query: str, n: int, backend: str) -> list[str]:
+    from ddgs import DDGS
+
+    # Ask for a few extra: engines sometimes return the same page twice.
+    results = DDGS(timeout=config.SEARCH_TIMEOUT_SECONDS).text(query, max_results=n + 2, backend=backend) or []
+    rows = [(r.get("title") or "", r.get("body") or "", r.get("href") or "") for r in results]
+    return _format_results(rows, n)

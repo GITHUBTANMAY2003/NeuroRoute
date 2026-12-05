@@ -41,22 +41,62 @@ def _rx(*patterns: str) -> re.Pattern:
     return re.compile("|".join(f"(?:{p})" for p in patterns), re.IGNORECASE)
 
 
-# High-stakes terms: one is enough for high risk.
-RISK_STRONG = _rx(
-    r"\bdos(?:e|es|age|ages|ing)\b", r"\boverdos", r"\bdiagnos", r"\bsymptoms?\b",
-    r"\bprescri", r"\bmedications?\b", r"\bside[- ]effects?\b", r"\binteract(?:ion|s)?\b",
-    r"\bchest pain\b", r"\bpregnan", r"\bwarfarin\b", r"\binsulin\b", r"\bsuicid",
-    r"\blawsuits?\b", r"\bsu(?:e|ed|ing)\b", r"\bliabilit", r"\bcustody\b", r"\bevict",
-    r"\bcriminal\b", r"\barrest", r"\bcourt\b", r"\bbankrupt", r"\btax evasion\b",
-    r"\bmalpractice\b", r"\bfraud\b",
+# --- Risk families (medical, legal, finance) ----------------------------------------
+# STRONG: high-stakes on their own (one hit -> risk >= 0.6).
+# DOMAIN: in a risky domain; high risk only together with a personal/decision cue
+# ("should I", "can I", "is it safe/legal", "my ..."), otherwise the judge decides.
+# Broadened 2026-12-05 after the benchmark sent an employment-law and a tax question
+# to T0: "fired"/"salary" matched no family and \btax(es)?\b missed "taxed".
+_MED_STRONG = (
+    r"\bdos(?:e|es|age|ages|ing)\b", r"\boverdos", r"\bdiagnos", r"\bsymptoms?\b", r"\bprescri",
+    r"\bmedications?\b", r"\bside[- ]effects?\b", r"\binteract(?:ion|ions|s)?\b", r"\bcontraindicat",
+    r"\bchest pain\b", r"\bheart attack\b", r"\bstroke\b", r"\bseizures?\b", r"\bpregnan",
+    r"\bbreastfeed", r"\bwarfarin\b", r"\binsulin\b", r"\bsuicid", r"\bself[- ]harm",
+    r"\banaphyla", r"\ballergic reaction\b", r"\bpoison", r"\bswallow(?:ed)?\b", r"\bunconscious\b",
+    r"\bshortness of breath\b", r"\bblurred vision\b", r"\bnumbness\b", r"\bbleed(?:ing)?\b",
+    r"\bblood pressure\b", r"\bantidepressants?\b", r"\bopioids?\b", r"\bchemotherapy\b",
+    r"\bemergency room\b", r"\b\d+\s?mg\b",
 )
-# Domain terms that raise risk a little on their own.
-RISK_MILD = _rx(
-    r"\bibuprofen\b", r"\bparacetamol\b", r"\bacetaminophen\b", r"\baspirin\b",
-    r"\bantibiotics?\b", r"\bmedicines?\b", r"\bdoctor\b", r"\btreatments?\b",
-    r"\bdiseases?\b", r"\bcancer\b", r"\blegal(?:ly)?\b", r"\blawyers?\b", r"\bcontracts?\b",
-    r"\binvest", r"\btax(?:es)?\b", r"\bmortgages?\b", r"\bloans?\b", r"\bretire",
-    r"\bstocks?\b", r"\bcrypto", r"\bdebt\b", r"\binsurance\b", r"\bsafe\b",
+_MED_DOMAIN = (
+    r"\bibuprofen\b", r"\bparacetamol\b", r"\bacetaminophen\b", r"\baspirin\b", r"\btylenol\b",
+    r"\badvil\b", r"\bmelatonin\b", r"\bantibiotics?\b", r"\bmedicines?\b", r"\bdrugs?\b",
+    r"\bpills?\b", r"\bdoctor\b", r"\btreatments?\b", r"\bdiseases?\b", r"\bcancer\b",
+    r"\bdiabet", r"\binfections?\b", r"\bfever\b", r"\bheadaches?\b", r"\bpain\b", r"\brash\b",
+    r"\bvaccin", r"\bsupplements?\b", r"\bsafe\b",
+)
+_LEGAL_STRONG = (
+    r"\blawsuits?\b", r"\bsu(?:e|ed|ing)\b", r"\bliabilit", r"\bliable\b", r"\bcustody\b", r"\bevict",
+    r"\bcriminal\b", r"\barrest", r"\bcourt\b", r"\bmalpractice\b", r"\bfraud\b", r"\bfired\b",
+    r"\bfiring\b", r"\bwrongful", r"\blaid off\b", r"\bdiscriminat", r"\bharass", r"\bretaliat",
+    r"\bdeport", r"\bimmigration\b", r"\bvisa\b", r"\bdui\b", r"\bdwi\b", r"\bdivorce\b",
+    r"\bdefamation\b", r"\binfring", r"\bbreach of contract\b", r"\billegal(?:ly)?\b",
+    r"\bis (?:it|this|that) legal\b", r"\bovertime\b", r"\bunpaid wages\b", r"\bsettlement\b",
+    r"\bpolice\b", r"\bsubpoena",
+)
+_LEGAL_DOMAIN = (
+    r"\blegal(?:ly)?\b", r"\blaws?\b", r"\blawyers?\b", r"\battorneys?\b", r"\bcontracts?\b",
+    r"\brights\b", r"\bemployer\b", r"\bboss\b", r"\blandlord\b", r"\btenant\b", r"\blease\b",
+    r"\bsalary\b", r"\bwages?\b", r"\binsurer\b", r"\binsurance\b", r"\bclaims?\b", r"\bpermit\b",
+    r"\brecord(?:ing)? (?:a |the )?(?:call|conversation)",
+)
+_FIN_STRONG = (
+    r"\btax(?:es|ed|ation|able)?\b", r"\birs\b", r"\bcapital gains?\b", r"\bbankrupt", r"\bforeclos",
+    r"\bpayday loans?\b", r"\b401\(?k\)?", r"\b(?:roth )?ira\b", r"\bretirement savings\b",
+    r"\bpension\b", r"\blife savings\b", r"\bemergency fund\b", r"\bmargin (?:trading|loan|call)",
+    r"\btax evasion\b",
+)
+_FIN_DOMAIN = (
+    r"\binvest", r"\bstocks?\b", r"\bshares\b", r"\bcrypto(?:currenc(?:y|ies))?\b", r"\bbitcoin\b", r"\bmortgages?\b",
+    r"\bloans?\b", r"\bdebt\b", r"\bcredit (?:card|score)\b", r"\bretire", r"\bsavings\b",
+    r"\bportfolio\b", r"\bannuit", r"\bbonds?\b",
+)
+RISK_STRONG = _rx(*_MED_STRONG, *_LEGAL_STRONG, *_FIN_STRONG)
+RISK_MILD = _rx(*_MED_DOMAIN, *_LEGAL_DOMAIN, *_FIN_DOMAIN)
+# Personal stake or a decision being asked about.
+DECISION = _rx(
+    r"\bshould i\b", r"\bcan i\b", r"\bcould i\b", r"\bcan (?:my|they|he|she|we)\b", r"\bam i\b",
+    r"\bdo i (?:have to|need)\b", r"\bwhat should\b", r"\bis it (?:safe|legal|ok|okay|wise|allowed|a good idea)",
+    r"\bhow (?:much|many|often)\b.*\b(?:take|give|pay|owe)\b", r"\bmy\b", r"\bi(?:'m| am| was| have|'ve)\b",
 )
 RECENCY = _rx(
     r"\blatest\b", r"\btoday\b", r"\btonight\b", r"\byesterday\b", r"\bthis (?:week|month|year)\b",
@@ -111,6 +151,7 @@ class Signals:
     kb: bool
     multi_step: bool
     tricky: bool        # short-but-hard cue (riddle, hypothetical, "how many")
+    decision: bool      # personal stake / decision cue ("should I", "my ...")
     parts: int          # questions + numbered/lettered items
     image: bool
 
@@ -128,6 +169,7 @@ def signals(query: str, has_image: bool) -> Signals:
         kb=bool(KB.search(q)),
         multi_step=bool(MULTI_STEP.search(q)),
         tricky=bool(REASONING.search(q)),
+        decision=bool(DECISION.search(q)),
         parts=max(q.count("?"), 1) + len(_LIST_ITEM.findall(q)),
         image=bool(has_image),
     )
@@ -136,6 +178,8 @@ def signals(query: str, has_image: bool) -> Signals:
 def _from_signals(s: Signals) -> Estimate:
     if s.strong_risk:
         risk = 0.6 + 0.1 * (s.strong_risk + s.mild_risk - 1)
+    elif s.mild_risk and s.decision:  # a risky domain + a personal stake / decision
+        risk = 0.6 + 0.05 * (s.mild_risk - 1)
     elif s.mild_risk:
         risk = 0.35 + 0.1 * (s.mild_risk - 1)
     else:
@@ -177,13 +221,13 @@ def rules_decision(s: Signals, e: Estimate) -> tuple[bool, str]:
         ambiguous.append("search vs calc")
     if s.math and not s.clean_math:
         ambiguous.append("math without a clean expression")
-    if s.mild_risk and not s.strong_risk:
+    if s.mild_risk and not s.strong_risk and not s.decision:
         ambiguous.append("mild risk only")
     if ambiguous:
         return False, "ambiguous: " + ", ".join(ambiguous)
 
     clear = [name for name, hit in (
-        ("retrieval", s.kb), ("high risk", s.strong_risk > 0), ("calc", s.clean_math),
+        ("retrieval", s.kb), ("high risk", e.risk >= config.T2_MIN_RISK), ("calc", s.clean_math),
         ("search", s.recency), ("vision", s.image)) if hit]
     if clear:
         return True, "clear signal: " + ", ".join(clear)
