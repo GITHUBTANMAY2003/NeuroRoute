@@ -11,10 +11,19 @@ def test_model_roles():
 
 def test_tier_budgets_carry_model_and_effort():
     t0, t1, t2 = (config.TIER_BUDGETS[t] for t in ("T0_FAST", "T1_STANDARD", "T2_CRITICAL"))
-    assert (t0["model"], t0["reasoning_effort"], t0["max_tokens"]) == (config.SMALL, "low", 256)
+    assert (t0["reasoning_effort"], t0["max_tokens"]) == ("low", 256)
+    assert t0["model"] in (config.SMALL, config.VERIFIER)  # chosen by the T0 timing test
     assert (t1["model"], t1["reasoning_effort"], t1["max_tokens"]) == (config.LARGE, "low", 512)
-    assert (t2["model"], t2["reasoning_effort"], t2["max_tokens"]) == (config.LARGE, "high", 2048)
+    assert (t1["complex_min_complexity"], t1["complex_reasoning_effort"]) == (0.6, "medium")
+    assert (t2["model"], t2["reasoning_effort"], t2["max_tokens"]) == (config.LARGE, "medium", 2048)
+    assert t2["repair_reasoning_effort"] == "high"
     assert (t0["verify"], t1["verify"], t2["verify"]) == (False, False, True)
+
+
+def test_evidence_signal_values():
+    s = config.EVIDENCE_SIGNALS
+    assert (s["retrieval_weak"], s["search_failed"], s["truncated"], s["hedging"]) == (0.5, 0.5, 0.4, 0.6)
+    assert config.T2_MIN_RISK == 0.6 and not hasattr(config, "T2_MIN_COMPLEXITY")
 
 
 def test_verifier_has_thinking_off():

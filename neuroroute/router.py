@@ -1,9 +1,11 @@
 """Router: estimate -> tier -> graph -> execute -> confidence -> escalate / stop.
 
-- T0/T1: the answer's self-rating is the confidence; threshold CONFIDENCE_THRESHOLD.
-- T2: the VERIFIER (qwen) scores the answer and its score counts; threshold
-  VERIFIER_THRESHOLD. If it fails verification, one repair pass gives the answer model
-  the verifier's feedback, the repaired answer is verified once more, then we stop.
+- Confidence is evidence-based: the LOWEST of the self-rating (T2: the VERIFIER score)
+  and every evidence signal that fired (weak retrieval, failed search, truncation,
+  hedging, "I don't know", empty). The trace records which signal set it.
+- Thresholds: CONFIDENCE_THRESHOLD (T0/T1), VERIFIER_THRESHOLD (T2). If T2 fails,
+  one repair pass at high reasoning gives the answer model the verifier's feedback,
+  the repaired answer is verified once more, then we stop.
 - Below threshold: move up one tier and re-run (max MAX_ESCALATIONS). Vision,
   retrieval and tool results from the earlier tier are reused, not re-run.
 - Stop early once the request has spent LATENCY_BUDGET_MS.
@@ -16,7 +18,7 @@ import time
 
 from neuroroute import config
 from neuroroute.components.retrieval import warm_up as _warm_retrieval
-from neuroroute.confidence import self_confidence, verify_detailed
+from neuroroute.confidence import evidence_confidence, verify_detailed
 from neuroroute.estimator import estimate
 from neuroroute.executor import context_text, execute, new_context, repair
 from neuroroute.graph import Graph, Tier, build_graph, choose_tier
@@ -41,28 +43,42 @@ def _note(trace: Trace, text: str) -> None:
     trace.nodes.append(NodeRecord("confidence", "confidence", None, 0, 0, 0.0, 0.0, text))
 
 
+def _describe(conf: float, source: str, signals: dict) -> str:
+    others = ", ".join(f"{k} {v:.2f}" for k, v in signals.items() if k != source)
+    return f"{conf:.2f} set by {source}" + (f" (also: {others})" if others else "")
+
+
 def _confidence(graph: Graph, query: str, answer: str, trace: Trace, ctx: dict, threshold: float,
-                start: float) -> tuple[str, float, str]:
-    """(final answer, confidence, how it was scored) for one tier's run."""
-    self_conf = self_confidence(answer, ctx.get("rating_json", ""))
+                start: float) -> tuple[str, float, str, str, dict]:
+    """(final answer, confidence, description, source signal, all signals) for one tier.
+
+    Confidence = the lowest of the self-rating (or, in T2, the verifier score) and every
+    evidence signal that fired (weak retrieval, failed search, truncation, hedging...).
+    """
+    rating = ctx.get("rating_json", "")
     if not any(n.kind == "verify" for n in graph.nodes):
-        return answer, self_conf, f"self-rated {self_conf:.2f}"
+        conf, source, signals = evidence_confidence(answer, rating, ctx)
+        return answer, conf, _describe(conf, source, signals), source, signals
 
     verdict = verify_detailed(query, answer, context_text(ctx), trace)
+    conf, source, signals = evidence_confidence(answer, rating, ctx, verdict.score if verdict.ok else None)
     if not verdict.ok:
-        return answer, self_conf, f"verifier failed, self-rated {self_conf:.2f}"
-    if verdict.score >= threshold:
-        return answer, verdict.score, f"verifier {verdict.score:.2f}"
+        return answer, conf, "verifier failed; " + _describe(conf, source, signals), source, signals
+    if conf >= threshold:
+        return answer, conf, _describe(conf, source, signals), source, signals
     if _elapsed_ms(trace, start) >= config.LATENCY_BUDGET_MS:
-        return answer, verdict.score, f"verifier {verdict.score:.2f}, no repair (latency budget)"
+        return answer, conf, _describe(conf, source, signals) + "; no repair (latency budget)", source, signals
 
-    # One repair pass with the verifier's feedback, verified once more, then stop.
-    repaired = repair(graph, query, trace, ctx, previous=answer, feedback=verdict.feedback)
+    # One repair pass (high reasoning) with the verifier's feedback, verified once more, then stop.
+    feedback = verdict.feedback or f"confidence {conf:.2f} set by {source}"
+    repaired = repair(graph, query, trace, ctx, previous=answer, feedback=feedback)
     if not repaired:
-        return answer, verdict.score, f"verifier {verdict.score:.2f}, repair failed"
+        return answer, conf, _describe(conf, source, signals) + "; repair failed", source, signals
     second = verify_detailed(query, repaired, context_text(ctx), trace, name="verify_repair")
-    score = second.score if second.ok else verdict.score
-    return repaired, score, f"verifier {verdict.score:.2f} -> repaired -> {score:.2f}"
+    conf2, source2, signals2 = evidence_confidence(
+        repaired, ctx.get("rating_json", ""), ctx, second.score if second.ok else verdict.score)
+    return (repaired, conf2, f"{conf:.2f} -> repaired -> " + _describe(conf2, source2, signals2),
+            source2, signals2)
 
 
 def run(query: str, image: bytes | None = None, strictness: float = 0.0) -> Trace:
@@ -78,7 +94,8 @@ def run(query: str, image: bytes | None = None, strictness: float = 0.0) -> Trac
         graph = build_graph(e, tier)  # same flags, the tier's budget
         answer = execute(graph, query, image, trace, ctx)
         threshold = threshold_for(tier, strictness)
-        answer, conf, how = _confidence(graph, query, answer, trace, ctx, threshold, start)
+        answer, conf, how, source, signals = _confidence(graph, query, answer, trace, ctx, threshold, start)
+        trace.confidence_source, trace.confidence_signals = source, signals
         verified = any(n.kind == "verify" for n in graph.nodes)
 
         if conf >= threshold:

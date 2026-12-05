@@ -1,0 +1,129 @@
+{
+  "generated": "2026-12-05T15:58:15",
+  "systems": {
+    "neuroroute": {
+      "n": 5,
+      "graded": 5,
+      "grade_errors": 0,
+      "correct": 5,
+      "accuracy": 1.0,
+      "avg_ms": 1130.2,
+      "p95_ms": 2431.4,
+      "total_cost": 0.00150873,
+      "avg_cost": 0.00030175,
+      "tier_distribution": {
+        "T0_FAST": 2,
+        "T1_STANDARD": 2,
+        "T2_CRITICAL": 1
+      },
+      "start_tier_distribution": {
+        "T0_FAST": 2,
+        "T1_STANDARD": 2,
+        "T2_CRITICAL": 1
+      },
+      "escalations": 0,
+      "queries_escalated": 0,
+      "judge_call_rate": 0.0,
+      "confidence_sources": {
+        "self": 4,
+        "verifier": 1
+      },
+      "accuracy_by_category": {
+        "easy": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "high_risk": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "image": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "math": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "novapay": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        }
+      }
+    },
+    "fixed": {
+      "n": 5,
+      "graded": 5,
+      "grade_errors": 0,
+      "correct": 5,
+      "accuracy": 1.0,
+      "avg_ms": 1239.3,
+      "p95_ms": 2743.7,
+      "total_cost": 0.00162386,
+      "avg_cost": 0.00032477,
+      "tier_distribution": {
+        "FIXED": 5
+      },
+      "start_tier_distribution": {
+        "FIXED": 5
+      },
+      "escalations": 0,
+      "queries_escalated": 0,
+      "judge_call_rate": 0.0,
+      "confidence_sources": {
+        "retrieval_weak": 4,
+        "self": 1
+      },
+      "accuracy_by_category": {
+        "easy": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "high_risk": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "image": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "math": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        },
+        "novapay": {
+          "n": 1,
+          "correct": 1,
+          "accuracy": 1.0
+        }
+      }
+    }
+  },
+  "comparison_on_common_ids": {
+    "n": 5,
+    "neuroroute": {
+      "accuracy": 1.0,
+      "avg_ms": 1130.2,
+      "p95_ms": 2431.4,
+      "total_cost": 0.00150873
+    },
+    "fixed": {
+      "accuracy": 1.0,
+      "avg_ms": 1239.3,
+      "p95_ms": 2743.7,
+      "total_cost": 0.00162386
+    },
+    "cost_saved_pct": 7.1,
+    "latency_saved_pct": 8.8,
+    "accuracy_delta_pts": 0.0
+  }
+}

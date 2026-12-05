@@ -51,7 +51,8 @@ class Graph:
 
 
 def choose_tier(e: Estimate) -> Tier:
-    if e.risk >= config.T2_MIN_RISK or e.complexity >= config.T2_MIN_COMPLEXITY:
+    """T2 only for risk; complex but low-risk questions go to T1 (with more reasoning)."""
+    if e.risk >= config.T2_MIN_RISK:
         return Tier.T2_CRITICAL
     if e.complexity >= config.T1_MIN_COMPLEXITY or e.needs_retrieval or e.needs_tool != "none":
         return Tier.T1_STANDARD
@@ -70,10 +71,11 @@ def build_graph(e: Estimate, tier: Tier | None = None) -> Graph:
         nodes.append(Node("retrieval", None, {"k": config.RETRIEVAL_K}))
     if e.needs_tool != "none":
         nodes.append(Node("tool", None, {"tool": e.needs_tool}))
-    nodes.append(Node("answer", budget["model"], {
-        "reasoning_effort": budget["reasoning_effort"],
-        "max_tokens": budget["max_tokens"],
-    }))
+    effort, max_tokens = budget["reasoning_effort"], budget["max_tokens"]
+    if "complex_min_complexity" in budget and e.complexity >= budget["complex_min_complexity"]:
+        effort = budget["complex_reasoning_effort"]
+        max_tokens = budget.get("complex_max_tokens", max_tokens)
+    nodes.append(Node("answer", budget["model"], {"reasoning_effort": effort, "max_tokens": max_tokens}))
     if budget.get("verify"):
         nodes.append(Node("verify", config.VERIFIER, {}))
     return Graph(tier=tier, nodes=nodes, budget=budget)

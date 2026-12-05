@@ -45,7 +45,7 @@ class World:
 
         def fake_retrieve(q, k=3):
             self.retrieve_calls += 1
-            return ["[NovaPay Refund Policy] Card refunds within 45 days."]
+            return [("[NovaPay Refund Policy] Card refunds within 45 days.", 0.8)]
 
         def fake_search(q, n=3):
             self.search_calls += 1
@@ -58,7 +58,7 @@ class World:
         monkeypatch.setattr(router, "estimate", fake_estimate)
         monkeypatch.setattr(executor, "groq_chat", fake_answer)
         monkeypatch.setattr(confidence, "groq_chat", fake_verifier)
-        monkeypatch.setattr(executor, "retrieve", fake_retrieve)
+        monkeypatch.setattr(executor, "retrieve_scored", fake_retrieve)
         monkeypatch.setattr(executor, "web_search", fake_search)
         monkeypatch.setattr(executor, "describe_image", fake_vision)
 
@@ -102,7 +102,7 @@ def test_bad_rating_json_defaults_half(monkeypatch):
     World(monkeypatch, est(), [answer_with(None, "no json here"), answer_with(0.9)])
     t = router.run("q")
     first_conf_note = next(n.note for n in t.nodes if n.name == "confidence")
-    assert "self-rated 0.50" in first_conf_note
+    assert "0.50 set by self" in first_conf_note
     assert t.tiers_tried == ["T0_FAST", "T1_STANDARD"]
 
 
@@ -116,7 +116,7 @@ def test_bad_rating_json_defaults_half(monkeypatch):
     ("Paris.", "Paris.", 0.5),                                       # missing -> 0.5
     ('Paris.\n{"confidence": "high"}', "Paris.", 0.5),               # bad -> 0.5
     ("I don't know the answer.\n{\"confidence\": 0.9}", "I don't know the answer.", 0.3),
-    ("I'm not sure, maybe 42.\n{\"confidence\": 0.8}", "I'm not sure, maybe 42.", 0.3),
+    ("I'm not sure, maybe 42.\n{\"confidence\": 0.8}", "I'm not sure, maybe 42.", 0.8),  # hedging: evidence
     ('{"confidence": 0.9}', "", 0.0),                                # empty answer
 ])
 def test_split_and_self_confidence(raw, answer, score):
@@ -153,7 +153,8 @@ def test_t2_verifier_score_counts_and_is_recorded(monkeypatch):
     v = next(n for n in t.nodes if n.kind == "verify")
     assert (v.model, v.tokens_in, v.ms) == (config.VERIFIER, 500, 150.0) and v.cost_usd > 0
     assert w.verify_calls[0]["model"] == "qwen/qwen3.8-27b" and w.verify_calls[0]["json_mode"]
-    assert w.answer_calls[0]["effort"] == "high" and w.answer_calls[0]["max_tokens"] == 2048
+    assert w.answer_calls[0]["effort"] == "medium" and w.answer_calls[0]["max_tokens"] == 2048
+    assert t.confidence_source == "verifier"
 
 
 def test_t2_verifier_sees_context(monkeypatch):
@@ -174,6 +175,8 @@ def test_t2_failed_verification_one_repair_then_stop(monkeypatch):
     repair_prompt = w.answer_calls[1]["messages"][-1]["content"]
     assert "Missing the bleeding-risk caveat." in repair_prompt and "bad answer" in repair_prompt
     assert t.escalations == 0
+    # medium for the T2 answer, high only in the repair pass
+    assert [c["effort"] for c in w.answer_calls] == ["medium", "high"]
 
 
 def test_t2_repair_still_failing_stops(monkeypatch):
@@ -252,6 +255,75 @@ def test_trace_dict_has_stop_reason(monkeypatch):
     World(monkeypatch, est(), [answer_with(0.9)])
     d = router.run("q").to_dict()
     assert d["stop_reason"].startswith("confident") and d["tiers_tried"] == ["T0_FAST"]
+
+
+# --- Evidence-based confidence ----------------------------------------------------
+
+from neuroroute.confidence import evidence_confidence  # noqa: E402
+
+
+@pytest.mark.parametrize("answer,ctx,expected,source", [
+    ("Paris.", {}, 0.99, "self"),
+    ("Paris.", {"retrieval_ran": True, "chunks": ["x"], "retrieval_best": 0.8, "retrieval_coverage": 0.3},
+     0.5, "retrieval_weak"),
+    ("Paris.", {"retrieval_ran": True, "chunks": ["x"], "retrieval_best": 0.2, "retrieval_coverage": 1.0},
+     0.5, "retrieval_weak"),
+    ("Paris.", {"retrieval_ran": True, "chunks": []}, 0.5, "retrieval_weak"),
+    ("Paris.", {"retrieval_ran": True, "chunks": ["x"], "retrieval_best": 0.8, "retrieval_coverage": 0.9},
+     0.99, "self"),
+    ("Launch went well.", {"search_failed": True}, 0.5, "search_failed"),
+    ("A long answer", {"truncated": True}, 0.4, "truncated"),
+    ("I'm not sure, but probably Paris.", {}, 0.6, "hedging"),
+    ("I cannot verify this, but it was in May.", {}, 0.6, "hedging"),
+    ("It depends on your INR level.", {}, 0.6, "hedging"),
+    ("I don't know.", {}, 0.3, "idk"),
+    ("", {}, 0.0, "empty"),
+    ("I'm not sure.", {"truncated": True, "search_failed": True}, 0.4, "truncated"),  # lowest wins
+])
+def test_evidence_confidence(answer, ctx, expected, source):
+    conf, src, signals = evidence_confidence(answer, '{"confidence": 0.99}', ctx)
+    assert (conf, src) == (expected, source)
+    assert signals[src] == expected and signals["self"] == 0.99
+
+
+def test_evidence_with_verifier_replaces_self():
+    conf, src, signals = evidence_confidence("Fine.", '{"confidence": 0.2}', {}, verifier_score=0.9)
+    assert (conf, src) == (0.9, "verifier") and "self" not in signals
+    conf, src, _ = evidence_confidence("It depends.", "", {}, verifier_score=0.9)
+    assert (conf, src) == (0.6, "hedging")
+
+
+def test_evidence_tie_prefers_evidence_over_rating():
+    conf, src, _ = evidence_confidence("x", '{"confidence": 0.5}', {"search_failed": True})
+    assert (conf, src) == (0.5, "search_failed")
+
+
+def test_weak_retrieval_escalates_and_records_source(monkeypatch):
+    # "Who is the CEO?" -> key term "ceo" is not in the refund chunk -> weak match.
+    World(monkeypatch, est(retrieval=True), [answer_with(0.99, "The CEO is Jane Doe.")],
+          verdicts=[{"score": 0.9, "feedback": ""}])
+    t = router.run("Who is the CEO of NovaPay?")
+    assert t.tiers_tried == ["T1_STANDARD", "T2_CRITICAL"]
+    assert t.confidence == 0.5 and t.confidence_source == "retrieval_weak"
+    assert t.to_dict()["confidence_signals"]["retrieval_weak"] == 0.5
+    assert any("set by retrieval_weak" in n.note for n in t.nodes if n.name == "confidence")
+
+
+def test_search_failure_lowers_confidence(monkeypatch):
+    w = World(monkeypatch, est(tool="search"), [answer_with(0.95)], verdicts=[{"score": 0.95, "feedback": ""}])
+    monkeypatch.setattr(executor, "web_search", lambda q, n=3: [])
+    t = router.run("latest SpaceX news")
+    assert t.tiers_tried[0] == "T1_STANDARD" and t.escalations >= 1
+    assert t.confidence_source == "search_failed"
+    assert w.search_calls == 0  # replaced by the empty fake
+
+
+def test_hedging_at_t1_escalates(monkeypatch):
+    World(monkeypatch, est(complexity=0.4), [answer_with(0.95, "It depends on many factors."),
+                                             answer_with(0.95, "Clear answer.")],
+          verdicts=[{"score": 0.9, "feedback": ""}])
+    t = router.run("q")
+    assert t.tiers_tried == ["T1_STANDARD", "T2_CRITICAL"] and t.answer == "Clear answer."
 
 
 # --- Baseline ---------------------------------------------------------------------

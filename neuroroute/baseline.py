@@ -7,7 +7,7 @@ self-rating is still recorded so the benchmark can show it.
 from __future__ import annotations
 
 from neuroroute import config
-from neuroroute.confidence import self_confidence
+from neuroroute.confidence import evidence_confidence
 from neuroroute.executor import execute, new_context
 from neuroroute.graph import Graph, Node, Tier
 from neuroroute.trace import Trace
@@ -32,7 +32,9 @@ def run_fixed(query: str, image: bytes | None = None) -> Trace:
     trace = Trace(query=query, has_image=image is not None, tiers_tried=[FIXED])
     ctx = new_context()
     answer = execute(fixed_graph(image is not None), query, image, trace, ctx)
-    trace.confidence = self_confidence(answer, ctx.get("rating_json", ""))
+    # Same evidence-based score as NeuroRoute, for comparison only (no escalation).
+    conf, source, signals = evidence_confidence(answer, ctx.get("rating_json", ""), ctx)
+    trace.confidence, trace.confidence_source, trace.confidence_signals = conf, source, signals
     trace.answer = answer
     trace.stop_reason = "fixed pipeline (no escalation)"
     return trace

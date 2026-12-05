@@ -57,9 +57,10 @@ def test_image_only_query_routes_vision():
     (est(tool="search"), Tier.T1_STANDARD),
     (est(retrieval=True), Tier.T1_STANDARD),
     (est(vision=True), Tier.T0_FAST),          # vision alone doesn't raise the tier
-    (est(complexity=0.7), Tier.T2_CRITICAL),
+    (est(complexity=0.7), Tier.T1_STANDARD),   # complex but low risk -> T1, not T2
+    (est(complexity=0.95), Tier.T1_STANDARD),
     (est(risk=0.6), Tier.T2_CRITICAL),
-    (est(risk=0.59, complexity=0.69), Tier.T1_STANDARD),
+    (est(risk=0.59, complexity=0.99), Tier.T1_STANDARD),
 ])
 def test_choose_tier(e, tier):
     assert choose_tier(e) == tier
@@ -68,9 +69,9 @@ def test_choose_tier(e, tier):
 # --- Budgets and node order -----------------------------------------------------
 
 @pytest.mark.parametrize("tier,model,effort,max_tokens", [
-    (Tier.T0_FAST, "openai/gpt-oss-20b", "low", 256),
+    (Tier.T0_FAST, config.TIER_BUDGETS["T0_FAST"]["model"], "low", 256),
     (Tier.T1_STANDARD, "openai/gpt-oss-120b", "low", 512),
-    (Tier.T2_CRITICAL, "openai/gpt-oss-120b", "high", 2048),
+    (Tier.T2_CRITICAL, "openai/gpt-oss-120b", "medium", 2048),
 ])
 def test_answer_node_uses_tier_budget(tier, model, effort, max_tokens):
     g = build_graph(est(), tier=tier)
@@ -78,6 +79,21 @@ def test_answer_node_uses_tier_budget(tier, model, effort, max_tokens):
     assert answer.model == model
     assert answer.params == {"reasoning_effort": effort, "max_tokens": max_tokens}
     assert g.budget == config.TIER_BUDGETS[tier.value]
+
+
+@pytest.mark.parametrize("complexity,effort,max_tokens", [
+    (0.3, "low", 512), (0.59, "low", 512), (0.6, "medium", 1024), (0.9, "medium", 1024)])
+def test_t1_effort_rises_with_complexity(complexity, effort, max_tokens):
+    g = build_graph(est(complexity=complexity))
+    assert g.tier == Tier.T1_STANDARD
+    assert g.nodes[-1].params == {"reasoning_effort": effort, "max_tokens": max_tokens}
+
+
+def test_t2_complexity_does_not_change_effort():
+    g = build_graph(est(risk=0.9, complexity=0.9))
+    answer = next(n for n in g.nodes if n.kind == "answer")
+    assert answer.params["reasoning_effort"] == "medium"
+    assert g.budget["repair_reasoning_effort"] == "high"
 
 
 def test_full_node_order():

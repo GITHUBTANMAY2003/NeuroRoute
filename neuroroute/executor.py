@@ -16,7 +16,7 @@ import time
 from neuroroute import config
 from neuroroute.clients import groq_chat
 from neuroroute.confidence import CONFIDENCE_INSTRUCTION, split_answer
-from neuroroute.components.retrieval import retrieve
+from neuroroute.components.retrieval import retrieve_scored, term_coverage
 from neuroroute.components.tools import calculator, web_search
 from neuroroute.components.vision import describe_image
 from neuroroute.graph import Graph, Node, Tier
@@ -145,11 +145,19 @@ def _run_vision(node: Node, query: str, image: bytes | None, trace: Trace, ctx: 
 
 def _run_retrieval(node: Node, query: str, trace: Trace, ctx: dict) -> None:
     start = time.perf_counter()
-    chunks = retrieve(query, k=node.params.get("k", config.RETRIEVAL_K))
+    scored = retrieve_scored(query, k=node.params.get("k", config.RETRIEVAL_K))
     ms = (time.perf_counter() - start) * 1000
-    if chunks:
+    ctx["retrieval_ran"] = True
+    if scored:
+        chunks = [c for c, _ in scored]
         ctx["chunks"] = chunks
-        _record(trace, "retrieval", node, ms, f"{len(chunks)} chunks")
+        ctx["retrieval_best"] = scored[0][1]
+        ctx["retrieval_coverage"] = term_coverage(query, chunks)
+        weak = (ctx["retrieval_coverage"] < config.RETRIEVAL_MIN_TERM_COVERAGE
+                or ctx["retrieval_best"] < config.RETRIEVAL_MIN_SIMILARITY)
+        _record(trace, "retrieval", node, ms,
+                f"{len(chunks)} chunks, best sim {ctx['retrieval_best']:.2f}, "
+                f"term coverage {ctx['retrieval_coverage']:.2f}" + (" (weak match)" if weak else ""))
     else:
         ctx["notes"].append(NOTE_KB_EMPTY)
         _record(trace, "retrieval", node, ms, "retrieval_failed: no chunks")
@@ -180,6 +188,7 @@ def _run_tool(node: Node, query: str, trace: Trace, ctx: dict) -> None:
             ctx["search"] = results
             _record(trace, "tool:search", node, ms, f"{len(results)} results")
         else:
+            ctx["search_failed"] = True
             ctx["notes"].append(NOTE_SEARCH_DOWN)
             _record(trace, "tool:search", node, ms, "tool_failed: search returned nothing; answered from model knowledge")
     else:
@@ -187,22 +196,29 @@ def _run_tool(node: Node, query: str, trace: Trace, ctx: dict) -> None:
 
 
 def _run_answer(node: Node, query: str, tier: Tier, trace: Trace, ctx: dict,
-                repair: tuple[str, str] | None = None) -> str:
+                repair: tuple[str, str] | None = None, effort: str | None = None) -> str:
+    effort = effort or node.params.get("reasoning_effort")
+    max_tokens = node.params.get("max_tokens", 512)
     r = groq_chat(
         node.model,
         build_answer_messages(query, tier, ctx, repair),
-        max_tokens=node.params.get("max_tokens", 512),
-        reasoning_effort=node.params.get("reasoning_effort"),
+        max_tokens=max_tokens,
+        reasoning_effort=effort,
     )
     answer, rating = split_answer(r.text) if r.ok else ("", "")
     ctx["answer"], ctx["rating_json"] = answer, rating
-    note = f"{tier.value} {node.params.get('reasoning_effort', '')}".strip()
+    # Completion tokens (incl. hidden reasoning) at the cap means the answer was cut off.
+    ctx["truncated"] = bool(r.ok and r.tokens_out >= max_tokens)
+    note = f"{tier.value} {effort or ''}".strip()
     if repair:
         note += " repair with verifier feedback"
     if not r.ok:
         note = f"answer_failed: {r.error}"
-    elif not rating:
-        note += "; no confidence JSON"
+    else:
+        if ctx["truncated"]:
+            note += "; truncated at max_tokens"
+        if not rating:
+            note += "; no confidence JSON"
     _record(trace, "answer_repair" if repair else "answer", node, r.ms, note, r.tokens_in, r.tokens_out)
     return answer
 
@@ -253,8 +269,10 @@ def execute(graph: Graph, query: str, image: bytes | None, trace: Trace, ctx: di
 
 
 def repair(graph: Graph, query: str, trace: Trace, ctx: dict, previous: str, feedback: str) -> str:
-    """One more answer pass that sees the verifier's feedback (same context, no re-runs)."""
+    """One more answer pass that sees the verifier's feedback (same context, no re-runs).
+    Uses the tier's repair_reasoning_effort (T2: high) if it has one."""
     node = next(n for n in graph.nodes if n.kind == "answer")
-    answer = _run_answer(node, query, graph.tier, trace, ctx, repair=(previous, feedback))
+    answer = _run_answer(node, query, graph.tier, trace, ctx, repair=(previous, feedback),
+                         effort=graph.budget.get("repair_reasoning_effort"))
     trace.answer = answer
     return answer

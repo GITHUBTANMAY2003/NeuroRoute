@@ -81,9 +81,10 @@ tests/
 - Groq free limits (each model): 30 req/min, 1K req/day, **8K tokens/min**, 200K tokens/day. Limiter must be token-aware: ≤25 req/min AND ≤7,000 tokens/min per model (estimate tokens before the call, correct after). Tokens/min is the real bottleneck for RAG calls.
 - Prices (USD per 1M tokens in/out, "equivalent cost"): confirm from groq.com/pricing and Gemini pricing page during Setup
 - Rules "confidently easy": complexity < 0.25 AND risk < 0.2 AND no retrieval/tool/vision flags → skip judge
-- Tier mapping: risk ≥ 0.6 or complexity ≥ 0.7 → T2; complexity ≥ 0.3 or needs_retrieval or needs_tool → T1; else T0
-- Confidence threshold 0.7 (T0/T1), verifier threshold 0.75 (T2); max escalations 2
-- Budgets (answer model / reasoning effort / max_tokens): T0 SMALL low 256; T1 LARGE low 512; T2 LARGE high 2048 + VERIFIER (2048 so high reasoning can't use up the budget)
+- Tier mapping (retuned after Phase 5): risk ≥ 0.6 → T2 (risk only); complexity ≥ 0.3 or needs_retrieval or needs_tool → T1; else T0. Complex but low-risk questions stay in T1.
+- Confidence threshold 0.7 (T0/T1), verifier threshold 0.75 (T2); max escalations 2; `strictness` adds to both (cap 0.99)
+- Evidence-based confidence (replaces calibration — self-ratings were 0.97–1.00 on everything): final = the LOWEST of the self-rating (T2: VERIFIER score) and every signal that fired: weak retrieval 0.5 (key-term coverage < 0.6 or best similarity < 0.35), search failed 0.5, truncated at max_tokens 0.4, hedging ("I'm not sure", "I cannot verify", "it depends") 0.6, "I don't know" 0.3, empty 0. `Trace.confidence_source` names the signal that set it, `Trace.confidence_signals` lists all.
+- Budgets (answer model / reasoning effort / max_tokens): T0 (model from the T0 timing test) low 256; T1 LARGE low 512, or medium 1024 when complexity ≥ 0.6; T2 LARGE medium 2048 + VERIFIER, with high reasoning only in the one repair pass
 - Fixed baseline: LARGE with reasoning_effort="medium", max_tokens 512, + retrieval
 
 ---
@@ -158,7 +159,7 @@ tests/
 **Setup:** none.
 
 **Build:**
-- `graph.py`: `choose_tier(e: Estimate) -> Tier` (mapping from Config values); `build_graph(e: Estimate, tier: Tier | None = None) -> Graph` — node order: [vision if needs_vision] → [retrieval if needs_retrieval] → [tool if needs_tool≠none] → answer (T0 SMALL low, T1 LARGE low, T2 LARGE high — model and effort from the tier budget) → [verify with VERIFIER if T2]. Budget from config.
+- `graph.py`: `choose_tier(e: Estimate) -> Tier` (mapping from Config values); `build_graph(e: Estimate, tier: Tier | None = None) -> Graph` — node order: [vision if needs_vision] → [retrieval if needs_retrieval] → [tool if needs_tool≠none] → answer (T0 low, T1 LARGE low/medium by complexity, T2 LARGE medium — model and effort from the tier budget) → [verify with VERIFIER if T2]. Budget from config.
 - `executor.py`: `execute(graph: Graph, query: str, image: bytes|None, trace: Trace) -> str` — runs nodes in order, passes context (image description, retrieved chunks, tool output) into the answer prompt, appends a NodeRecord per node, failed tool/vision nodes add a note and continue.
 
 **Tests (`tests/test_graph.py`, `tests/test_executor.py`, clients mocked):**
@@ -174,7 +175,7 @@ tests/
 **Setup:** none.
 
 **Build:**
-- `confidence.py`: `self_confidence(answer: str, rating_json: str) -> float` (answer prompt asks the model to end with JSON `{"confidence": 0-1}`; strip it from the shown answer); penalties: empty → 0, contains "I don't know"/"I cannot" → min(score, 0.3). `verify(query, answer, context, trace) -> float` calls VERIFIER, returns its 0–1 score.
+- `confidence.py`: `self_confidence(answer: str, rating_json: str) -> float` (answer prompt asks the model to end with JSON `{"confidence": 0-1}`; strip it from the shown answer); penalties: empty → 0, contains "I don't know"/"I cannot" → min(score, 0.3). `evidence_confidence(answer, rating_json, ctx, verifier_score=None) -> (score, source, signals)` takes the lowest signal (see Config values). `verify(query, answer, context, trace) -> float` calls VERIFIER, returns its 0–1 score.
 - `router.py`: `run(query, image=None) -> Trace` — estimate → tier → build → execute → confidence; if below threshold and escalations < 2 → next tier, rebuild (keep flags), re-execute; record `tiers_tried`, `escalations`; stop at confidence ≥ threshold or budget hit.
 - `baseline.py`: `run_fixed(query, image=None) -> Trace` — always vision(if image) + retrieval + LARGE (reasoning_effort="medium", from `config.BASELINE`), no estimator, no escalation.
 

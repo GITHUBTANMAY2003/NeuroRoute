@@ -41,13 +41,13 @@ Hackathon problem SNH-AI-02. Goal: win. Build must be done by 8 pm today (PPT + 
 ## How it works
 1. Estimator → `{complexity 0-1, risk 0-1, needs_retrieval, needs_tool: none|calc|search, needs_vision, source: rules|judge}`. needs_vision = image attached (plain code).
 2. Graph generator picks a tier and builds an ordered node list:
-   - T0 Fast: SMALL only (low reasoning).
-   - T1 Standard: [retrieval] [tool] → LARGE (low reasoning).
-   - T2 Critical (high risk/complexity): [retrieval] [tool] → LARGE (high reasoning) → VERIFIER.
+   - T0 Fast: one fast model only (low reasoning / thinking off — picked by a timing test).
+   - T1 Standard: [retrieval] [tool] → LARGE (low reasoning; medium when complexity ≥ 0.6).
+   - T2 Critical (risk ≥ 0.6 only): [retrieval] [tool] → LARGE (medium reasoning) → VERIFIER; one repair pass at high reasoning if verification fails.
    - Vision node is prepended whenever an image is present; its output feeds the text path.
    - Each tier has a budget (answer model, reasoning effort, max tokens, max escalations, latency target).
 3. Executor runs nodes, recording model, tokens in/out, ms, cost for each.
-4. Confidence: answering model self-rates (JSON) + cheap checks (empty, "I don't know", refusal); in T2 the VERIFIER score overrides.
+4. Confidence (evidence-based): the lowest of the answer's self-rating (in T2 the VERIFIER score instead) and evidence signals — weak retrieval match, failed live search, answer cut off at the token limit, hedging, "I don't know", empty. Self-ratings alone were 0.97–1.00 on everything, so evidence decides. The trace records which signal set the score.
 5. Escalation: below threshold → move up one tier and rerun, max 2 escalations; stop when confident or budget spent.
 6. Every request returns a Trace: estimator output, graph, per-node metrics, confidence, escalations, total cost/latency, answer.
 Cost = tokens × per-million price table in config (free tier, so shown as "equivalent $").

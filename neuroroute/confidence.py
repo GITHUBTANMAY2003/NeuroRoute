@@ -27,9 +27,13 @@ _TRAILING_JSON = re.compile(
     re.IGNORECASE)
 
 _IDK = re.compile(
-    r"\bI (?:do not|don't) know\b|\bI(?:'m| am) not sure\b|\bI (?:cannot|can't|am unable to) "
+    r"\bI (?:do not|don't) know\b|\bI (?:cannot|can't|am unable to) "
     r"(?:answer|help|provide|determine|find)\b|\bI (?:do not|don't) have (?:enough )?(?:information|"
     r"access|data|details)\b|\bno information (?:is )?available\b|\bunable to determine\b",
+    re.IGNORECASE)
+_HEDGE = re.compile(
+    r"\bI(?:'m| am) not (?:sure|certain)\b|\bI (?:cannot|can't|could not|couldn't|am unable to|was unable to) "
+    r"(?:verify|confirm)\b|\bunable to (?:verify|confirm)\b|\bit depends\b|\bhard to say\b",
     re.IGNORECASE)
 
 
@@ -64,6 +68,49 @@ def self_confidence(answer: str, rating_json: str) -> float:
     if _IDK.search(answer):
         score = min(score, config.IDK_CONFIDENCE_CAP)
     return round(score, 3)
+
+
+def retrieval_weak(ctx: dict) -> bool:
+    """Retrieval ran but found nothing, or its best match is weak."""
+    if "retrieval_ran" not in ctx:
+        return False
+    if not ctx.get("chunks"):
+        return True
+    return (ctx.get("retrieval_coverage", 1.0) < config.RETRIEVAL_MIN_TERM_COVERAGE
+            or ctx.get("retrieval_best", 1.0) < config.RETRIEVAL_MIN_SIMILARITY)
+
+
+def evidence_confidence(answer: str, rating_json: str, ctx: dict,
+                        verifier_score: float | None = None) -> tuple[float, str, dict]:
+    """(final confidence, the signal that set it, every signal that fired).
+
+    Final = the lowest of: the self-rating (or the verifier's score in T2) and each
+    evidence check that fired. On a tie, evidence wins over the rating.
+    """
+    sig = config.EVIDENCE_SIGNALS
+    evidence: dict[str, float] = {}
+    if not (answer or "").strip():
+        evidence["empty"] = sig["empty"]
+    else:
+        if _IDK.search(answer):
+            evidence["idk"] = sig["idk"]
+        if _HEDGE.search(answer):
+            evidence["hedging"] = sig["hedging"]
+    if ctx.get("truncated"):
+        evidence["truncated"] = sig["truncated"]
+    if retrieval_weak(ctx):
+        evidence["retrieval_weak"] = sig["retrieval_weak"]
+    if ctx.get("search_failed"):
+        evidence["search_failed"] = sig["search_failed"]
+
+    if verifier_score is not None:
+        rating_name, rating = "verifier", verifier_score
+    else:
+        parsed = _parse_rating(rating_json)
+        rating_name, rating = "self", config.DEFAULT_CONFIDENCE if parsed is None else parsed
+    signals = {**evidence, rating_name: round(rating, 3)}
+    source = min(signals, key=lambda k: (signals[k], k == rating_name))
+    return round(signals[source], 3), source, signals
 
 
 # --- Verifier (T2) ------------------------------------------------------------

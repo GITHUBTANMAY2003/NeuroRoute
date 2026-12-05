@@ -123,17 +123,31 @@ LONG_QUERY_WORDS = 40
 # longer plain questions have "no clear signal" -> judge.
 TRIVIAL_MAX_WORDS = 15
 
-# Tier mapping.
+# Tier mapping. T2 is for risk only; complex but low-risk questions go to T1.
 T2_MIN_RISK = 0.6
-T2_MIN_COMPLEXITY = 0.7
 T1_MIN_COMPLEXITY = 0.3
 
 # Confidence / escalation.
-CONFIDENCE_THRESHOLD = 0.7   # T0, T1 (self-rating)
-VERIFIER_THRESHOLD = 0.75    # T2 (VERIFIER score)
+CONFIDENCE_THRESHOLD = 0.7   # T0, T1
+VERIFIER_THRESHOLD = 0.75    # T2 (VERIFIER score replaces the self-rating)
 MAX_ESCALATIONS = 2
-# Empty or "I don't know"-style answers: confidence capped here.
-IDK_CONFIDENCE_CAP = 0.3
+
+# Evidence-based confidence: final = the LOWEST of these signals (self-rating or
+# verifier, plus every evidence check that fired); the trace records which one set it.
+# Models self-rate 0.97-1.00 on almost everything, so the evidence does the work.
+EVIDENCE_SIGNALS = {
+    "empty": 0.0,           # no answer text
+    "idk": 0.3,             # "I don't know" / "I can't answer"
+    "truncated": 0.4,       # answer hit its max_tokens
+    "retrieval_weak": 0.5,  # retrieval needed but the best match is weak
+    "search_failed": 0.5,   # recency query, live search returned nothing
+    "hedging": 0.6,         # "I'm not sure", "I cannot verify", "it depends"
+}
+IDK_CONFIDENCE_CAP = EVIDENCE_SIGNALS["idk"]
+# Retrieval is "weak" if fewer than this share of the question's key terms appear in
+# the retrieved chunks, or the best chunk's cosine similarity is below the floor.
+RETRIEVAL_MIN_TERM_COVERAGE = 0.6
+RETRIEVAL_MIN_SIMILARITY = 0.35
 # Stop escalating / repairing once the request has spent this long.
 LATENCY_BUDGET_MS = 15_000
 # run(strictness=...) adds this much to every threshold; thresholds cap at 0.99.
@@ -148,10 +162,19 @@ DEFAULT_CONFIDENCE = 0.5
 # Per tier: answer model, its reasoning effort, answer max_tokens (gpt-oss spends
 # part of max_tokens on hidden reasoning), and whether VERIFIER checks the answer.
 TIER_BUDGETS: dict[str, dict] = {
+    # T0 timing test (scripts/t0_timing.py, 2026-12-05, 10 easy questions, cache off):
+    # gpt-oss-20b low: median 517 ms, $0.000048/call; qwen3.8-27b no-think: median 275 ms
+    # but $0.000226/call, above the baseline's $0.000205 per easy call -> keep gpt-oss-20b.
     "T0_FAST": {"model": SMALL, "reasoning_effort": "low", "max_tokens": 256, "verify": False},
-    "T1_STANDARD": {"model": LARGE, "reasoning_effort": "low", "max_tokens": 512, "verify": False},
-    # 2048 so high reasoning can't use up the whole answer budget.
-    "T2_CRITICAL": {"model": LARGE, "reasoning_effort": "high", "max_tokens": 2048, "verify": True},
+    # Complex (complexity >= complex_min) but low-risk questions: medium reasoning and
+    # more room, so a long multi-part answer isn't cut off.
+    "T1_STANDARD": {"model": LARGE, "reasoning_effort": "low", "max_tokens": 512, "verify": False,
+                    "complex_min_complexity": 0.6, "complex_reasoning_effort": "medium",
+                    "complex_max_tokens": 1024},
+    # Medium reasoning + VERIFIER; high reasoning only in the one repair pass.
+    # 2048 so high reasoning can't use up the whole budget.
+    "T2_CRITICAL": {"model": LARGE, "reasoning_effort": "medium", "max_tokens": 2048, "verify": True,
+                    "repair_reasoning_effort": "high"},
 }
 
 # Fixed "always big model" pipeline the benchmark compares against.

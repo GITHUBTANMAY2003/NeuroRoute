@@ -39,6 +39,8 @@ class Trace:
     escalations: int = 0
     answer: str = ""
     stop_reason: str = ""  # why the router stopped (confident, cap, latency, ...)
+    confidence_source: str = ""  # signal that set the final confidence (self, verifier, retrieval_weak, ...)
+    confidence_signals: dict = field(default_factory=dict)  # every signal that fired, with its value
 
     @property
     def total_ms(self) -> float:
@@ -67,6 +69,8 @@ class Trace:
             "escalations": self.escalations,
             "answer": self.answer,
             "stop_reason": self.stop_reason,
+            "confidence_source": self.confidence_source,
+            "confidence_signals": dict(self.confidence_signals),
             "judge_ran": self.judge_ran,
             "total_ms": self.total_ms,
             "total_cost": self.total_cost,

@@ -38,7 +38,7 @@ def mocks(monkeypatch):
 
     def fake_retrieve(query, k=3):
         calls.retrieve.append((query, k))
-        return state["chunks"]
+        return [(c, state.get("similarity", 0.8)) for c in state["chunks"]]
 
     def fake_search(query, n=3):
         calls.search.append((query, n))
@@ -46,7 +46,7 @@ def mocks(monkeypatch):
 
     monkeypatch.setattr(executor, "groq_chat", fake_groq)
     monkeypatch.setattr(executor, "describe_image", fake_vision)
-    monkeypatch.setattr(executor, "retrieve", fake_retrieve)
+    monkeypatch.setattr(executor, "retrieve_scored", fake_retrieve)
     monkeypatch.setattr(executor, "web_search", fake_search)
     calls.state = state
     return calls
@@ -85,7 +85,7 @@ def test_answer_uses_tier_budget_and_gets_all_context(mocks):
     g = build_graph(est(risk=0.9, retrieval=True, tool="calc", vision=True))
     _, trace = run(g, "What is 17% of 2340 on this NovaPay receipt?", image=b"img")
     call = mocks.answer[-1]
-    assert (call["model"], call["reasoning_effort"], call["max_tokens"]) == (config.LARGE, "high", 2048)
+    assert (call["model"], call["reasoning_effort"], call["max_tokens"]) == (config.LARGE, "medium", 2048)
     p = prompt_of(mocks)
     assert "Image notes" in p and "TOTAL $43.84" in p
     assert "45 days" in p
@@ -141,6 +141,32 @@ def test_search_results_in_prompt(mocks):
     run(build_graph(est(tool="search")), "latest news on SpaceX launch")
     assert "Web search results:" in prompt_of(mocks) and "Starship flight 16" in prompt_of(mocks)
     assert mocks.search == [("latest news on SpaceX launch", config.SEARCH_RESULTS)]
+
+
+def test_retrieval_records_similarity_and_coverage(mocks):
+    ctx = executor.new_context()
+    trace = Trace(query="q", has_image=False)
+    execute(build_graph(est(retrieval=True)), "NovaPay card refund window?", None, trace, ctx)
+    assert ctx["retrieval_best"] == 0.8 and ctx["retrieval_coverage"] == 0.667  # 'window' missing
+    assert "best sim 0.80" in trace.nodes[0].note and "(weak match)" not in trace.nodes[0].note
+
+    ctx2, trace2 = executor.new_context(), Trace(query="q", has_image=False)
+    execute(build_graph(est(retrieval=True)), "NovaPay interest on savings balances?", None, trace2, ctx2)
+    assert ctx2["retrieval_coverage"] == 0.0 and "(weak match)" in trace2.nodes[0].note
+
+
+def test_search_failure_sets_flag(mocks):
+    mocks.state["search"] = []
+    ctx = executor.new_context()
+    execute(build_graph(est(tool="search")), "latest news", None, Trace("q", False), ctx)
+    assert ctx["search_failed"] is True
+
+
+def test_truncation_flag(mocks):
+    mocks.state["answer"] = LLMResult("A long answer that was cut", 300, 256, 250.0, True, None)
+    ctx = executor.new_context()
+    execute(build_graph(est()), "q", None, Trace("q", False), ctx)
+    assert ctx["truncated"] is True
 
 
 def test_retrieval_empty_noted(mocks):
