@@ -13,13 +13,23 @@ def test_tier_budgets_carry_model_and_effort():
     t0, t1, t2 = (config.TIER_BUDGETS[t] for t in ("T0_FAST", "T1_STANDARD", "T2_CRITICAL"))
     assert (t0["model"], t0["reasoning_effort"], t0["max_tokens"]) == (config.SMALL, "low", 256)
     assert (t1["model"], t1["reasoning_effort"], t1["max_tokens"]) == (config.LARGE, "low", 512)
-    assert (t2["model"], t2["reasoning_effort"], t2["max_tokens"]) == (config.LARGE, "high", 1024)
+    assert (t2["model"], t2["reasoning_effort"], t2["max_tokens"]) == (config.LARGE, "high", 2048)
     assert (t0["verify"], t1["verify"], t2["verify"]) == (False, False, True)
 
 
 def test_verifier_has_thinking_off():
     params = config.MODEL_PARAMS[config.VERIFIER]
     assert params["reasoning_effort"] == "none" and params["reasoning_format"] == "hidden"
+
+
+def test_grader_is_a_different_family_from_answerers():
+    assert config.GRADER == "qwen/qwen3.8-27b"
+    assert config.GRADER not in {b["model"] for b in config.TIER_BUDGETS.values()}
+    assert config.GRADER != config.BASELINE["model"]
+
+
+def test_judge_budget():
+    assert config.JUDGE_MAX_TOKENS == 300 and config.JUDGE_REASONING_EFFORT == "low"
 
 
 def test_baseline_is_large_medium_with_retrieval():

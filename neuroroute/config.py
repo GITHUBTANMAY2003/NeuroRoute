@@ -9,10 +9,11 @@ ROOT = Path(__file__).resolve().parent.parent
 # --- Models (confirmed against console.groq.com/docs/models, 2026-12-05) ------
 # Ordered by price: qwen is the most expensive per token, so it only verifies.
 SMALL = "openai/gpt-oss-20b"       # T0 answers + estimator judge
-LARGE = "openai/gpt-oss-120b"      # T1/T2 answers (effort from tier budget), baseline, grader
+LARGE = "openai/gpt-oss-120b"      # T1/T2 answers (effort from tier budget), baseline
 VERIFIER = "qwen/qwen3.8-27b"      # T2 verify node only, thinking off
 VISION = "gemini-3.5-flash-lite"   # image description / extraction
-GRADER = LARGE                     # benchmark judge (Phase 6)
+# Benchmark judge (Phase 6): a different model family from the gpt-oss answerers.
+GRADER = VERIFIER
 
 GROQ_MODELS = (SMALL, LARGE, VERIFIER)
 
@@ -85,7 +86,10 @@ def cache_enabled() -> bool:
 
 
 # --- Token caps ---------------------------------------------------------------
-JUDGE_MAX_TOKENS = 150
+# Estimator judge = SMALL, low reasoning, JSON mode. Hidden reasoning counts
+# toward max_tokens, so ~300 leaves room for the JSON itself.
+JUDGE_MAX_TOKENS = 300
+JUDGE_REASONING_EFFORT = "low"
 VISION_MAX_TOKENS = 512
 RETRIEVAL_K = 3
 RETRIEVAL_CHUNK_CHARS = 400
@@ -115,7 +119,8 @@ DEFAULT_CONFIDENCE = 0.5
 TIER_BUDGETS: dict[str, dict] = {
     "T0_FAST": {"model": SMALL, "reasoning_effort": "low", "max_tokens": 256, "verify": False},
     "T1_STANDARD": {"model": LARGE, "reasoning_effort": "low", "max_tokens": 512, "verify": False},
-    "T2_CRITICAL": {"model": LARGE, "reasoning_effort": "high", "max_tokens": 1024, "verify": True},
+    # 2048 so high reasoning can't use up the whole answer budget.
+    "T2_CRITICAL": {"model": LARGE, "reasoning_effort": "high", "max_tokens": 2048, "verify": True},
 }
 
 # Fixed "always big model" pipeline the benchmark compares against.

@@ -23,7 +23,7 @@
   - Disk response cache (`cache/` folder, key = hash of model + messages + params). Same call twice → second is free. `NEUROROUTE_NO_CACHE=1` disables it for live latency demos.
   - Client-side rate limiter per model (default 20 requests/min, below Groq's free limit) — waits instead of hitting 429.
   - Usage counter: every real API call logged to `usage.jsonl` (model, tokens, time); `python scripts/usage_today.py` prints today's calls/tokens per model.
-  - Token caps: answer max_tokens per tier budget; retrieval k=3 chunks of ~400 chars; judge max_tokens 150.
+  - Token caps: answer max_tokens per tier budget; retrieval k=3 chunks of ~400 chars; judge max_tokens 300 (SMALL, low reasoning — hidden reasoning counts toward the cap).
   - Dev and smoke checks use SMALL only unless the phase needs a bigger model.
   - Benchmark runs once (resumable); threshold tuning re-uses cached answers.
   - If a model's daily quota is exhausted, `FALLBACK` map in config swaps to another Groq model and the Trace notes it.
@@ -75,14 +75,14 @@ tests/
 - `run(query: str, image: bytes|None = None) -> Trace`; `run_fixed(query: str, image: bytes|None = None) -> Trace`
 
 ## Config values (Phase 1, tune in Phase 6)
-- Models (confirmed from the user's Groq console, 2026-12-05 — Llama 8B/70B are NOT available; reordered by price after Phase 1, qwen is the most expensive per token): `SMALL=openai/gpt-oss-20b` (reasoning_effort="low"), `LARGE=openai/gpt-oss-120b` (reasoning_effort from the tier budget), `VERIFIER=qwen/qwen3.8-27b` (thinking off: reasoning_effort="none", reasoning_format="hidden"; T2 only), `VISION=gemini-3.5-flash-lite` (thinking_level="minimal"; gemini-2.5-flash is closed to new users). `GRADER=LARGE`. Everywhere this plan says "8B" read SMALL, "70B" read LARGE, "120B verifier" read VERIFIER.
+- Models (confirmed from the user's Groq console, 2026-12-05 — Llama 8B/70B are NOT available; reordered by price after Phase 1, qwen is the most expensive per token): `SMALL=openai/gpt-oss-20b` (reasoning_effort="low"), `LARGE=openai/gpt-oss-120b` (reasoning_effort from the tier budget), `VERIFIER=qwen/qwen3.8-27b` (thinking off: reasoning_effort="none", reasoning_format="hidden"; T2 only), `VISION=gemini-3.5-flash-lite` (thinking_level="minimal"; gemini-2.5-flash is closed to new users). `GRADER=VERIFIER` (qwen, a different family from the gpt-oss answerers). Everywhere this plan says "8B" read SMALL, "70B" read LARGE, "120B verifier" read VERIFIER.
 - Prices (USD per 1M in/out): SMALL 0.17/0.36, LARGE 0.33/0.71, VERIFIER 0.80/4.00, VISION 0.30/2.50.
 - Groq free limits (each model): 30 req/min, 1K req/day, **8K tokens/min**, 200K tokens/day. Limiter must be token-aware: ≤25 req/min AND ≤7,000 tokens/min per model (estimate tokens before the call, correct after). Tokens/min is the real bottleneck for RAG calls.
 - Prices (USD per 1M tokens in/out, "equivalent cost"): confirm from groq.com/pricing and Gemini pricing page during Setup
 - Rules "confidently easy": complexity < 0.25 AND risk < 0.2 AND no retrieval/tool/vision flags → skip judge
 - Tier mapping: risk ≥ 0.6 or complexity ≥ 0.7 → T2; complexity ≥ 0.3 or needs_retrieval or needs_tool → T1; else T0
 - Confidence threshold 0.7 (T0/T1), verifier threshold 0.75 (T2); max escalations 2
-- Budgets (answer model / reasoning effort / max_tokens): T0 SMALL low 256; T1 LARGE low 512; T2 LARGE high 1024 + VERIFIER
+- Budgets (answer model / reasoning effort / max_tokens): T0 SMALL low 256; T1 LARGE low 512; T2 LARGE high 2048 + VERIFIER (2048 so high reasoning can't use up the budget)
 - Fixed baseline: LARGE with reasoning_effort="medium", max_tokens 512, + retrieval
 
 ---
@@ -189,11 +189,11 @@ tests/
 **Setup:**
 - [ ] Add 4 more images to `benchmark/images/` (5 total)
 - [ ] Expect the full run to take 15–30 min because of rate limits — start it, then move to Phase 7 while it runs
-- [ ] Before starting: `python scripts/usage_today.py` — make sure today's LARGE (gpt-oss-120b) usage leaves room (estimate: ~250–300 calls total, LARGE is the heaviest: answers, baseline and grader). Do a 5-row dry run first (`--limit 5`).
+- [ ] Before starting: `python scripts/usage_today.py` — make sure today's LARGE (gpt-oss-120b) and VERIFIER (qwen, also the grader) usage leaves room (estimate: ~250–300 calls total; LARGE is the heaviest: answers and baseline). Do a 5-row dry run first (`--limit 5`).
 
 **Build:**
 - `benchmark/dataset.jsonl`: 50 rows `{id, category, query, image?, reference}` — 12 easy factual, 8 math, 10 NovaPay KB, 6 current events, 9 high-risk, 5 image.
-- `grader.py`: `grade(query, reference, answer) -> bool` using GRADER (LARGE) with a strict yes/no JSON verdict (current-events rows: graded "reasonable/up-to-date", not exact).
+- `grader.py`: `grade(query, reference, answer) -> bool` using GRADER (VERIFIER, qwen/qwen3.8-27b — a different model family from the gpt-oss answerers) with a strict yes/no JSON verdict (current-events rows: graded "reasonable/up-to-date", not exact).
 - `run_benchmark.py`: runs `run` and `run_fixed` on every row, 1 s sleep between calls, writes `results/results.jsonl` (both traces + grades) and `results/summary.json`: per system → accuracy, avg_ms, p95_ms, total_cost, tier distribution, escalations; resumes from existing results if interrupted.
 
 **Tests:** `test_summary_math` — 3 fake rows → correct accuracy/avg/p95.

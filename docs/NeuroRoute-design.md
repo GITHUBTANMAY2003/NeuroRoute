@@ -31,8 +31,8 @@ Hackathon problem SNH-AI-02. Goal: win. Build must be done by 8 pm today (PPT + 
 | Component | Provider | Role |
 |---|---|---|
 | Small model (SMALL) | Groq `openai/gpt-oss-20b` (low reasoning) | T0 answers + estimator judge |
-| Large model (LARGE) | Groq `openai/gpt-oss-120b` (reasoning effort from tier budget: T1 low, T2 high) | T1/T2 answers, fixed baseline (medium), benchmark grader |
-| Verifier (VERIFIER) | Groq `qwen/qwen3.8-27b` (thinking off) | T2 verification only — the most expensive model per token, so used least |
+| Large model (LARGE) | Groq `openai/gpt-oss-120b` (reasoning effort from tier budget: T1 low, T2 high) | T1/T2 answers, fixed baseline (medium) |
+| Verifier (VERIFIER) | Groq `qwen/qwen3.8-27b` (thinking off) | T2 verification + benchmark grader (different family from the gpt-oss answerers) — the most expensive model per token, so used least |
 | Vision node (VISION) | Gemini `gemini-3.5-flash-lite` (thinking minimal) | describe/extract from uploaded image |
 | Retrieval | ChromaDB local, default embeddings | over a small fictional company knowledge base (so RAG is genuinely needed) |
 | Tools | calculator (safe eval), DuckDuckGo web search (no key) | math, current events |
@@ -53,7 +53,7 @@ Hackathon problem SNH-AI-02. Goal: win. Build must be done by 8 pm today (PPT + 
 Cost = tokens × per-million price table in config (free tier, so shown as "equivalent $").
 
 ## Benchmark
-~50 labelled queries: easy factual, math, knowledge-base (RAG), current events (search), high-risk medical/legal/finance, ~5 with images. Each has a reference answer. Run NeuroRoute vs Fixed baseline (always LARGE gpt-oss-120b, medium reasoning, + RAG). Grade with a LARGE (gpt-oss-120b) judge against reference. Report accuracy, avg/p95 latency, total cost, tier distribution, escalation count. Save to JSON/CSV.
+~50 labelled queries: easy factual, math, knowledge-base (RAG), current events (search), high-risk medical/legal/finance, ~5 with images. Each has a reference answer. Run NeuroRoute vs Fixed baseline (always LARGE gpt-oss-120b, medium reasoning, + RAG). Grade with a VERIFIER (qwen/qwen3.8-27b) judge against reference, so the grader is from a different model family than the answers. Report accuracy, avg/p95 latency, total cost, tier distribution, escalation count. Save to JSON/CSV.
 
 ## Demo UI (Streamlit)
 - Ask page: text box + optional image → shows estimator scores, the generated graph (diagram), per-node timings/cost, confidence, escalations, answer.
