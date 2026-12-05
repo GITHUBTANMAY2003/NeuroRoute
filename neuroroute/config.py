@@ -1,0 +1,122 @@
+"""All model IDs, prices, limits, thresholds and budgets live here and nowhere else."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# --- Models (confirmed against console.groq.com/docs/models, 2026-12-05) ------
+# Ordered by price: qwen is the most expensive per token, so it only verifies.
+SMALL = "openai/gpt-oss-20b"       # T0 answers + estimator judge
+LARGE = "openai/gpt-oss-120b"      # T1/T2 answers (effort from tier budget), baseline, grader
+VERIFIER = "qwen/qwen3.8-27b"      # T2 verify node only, thinking off
+VISION = "gemini-3.5-flash-lite"   # image description / extraction
+GRADER = LARGE                     # benchmark judge (Phase 6)
+
+GROQ_MODELS = (SMALL, LARGE, VERIFIER)
+
+# Extra request params per Groq model so that only the final answer comes back.
+# gpt-oss: reasoning_effort low|medium|high; reasoning_format is NOT supported;
+#          include_reasoning=False drops message.reasoning from the response.
+#          The reasoning_effort here is only the default: callers pass the
+#          tier's effort to groq_chat(reasoning_effort=...).
+# qwen3.8: reasoning_effort="none" disables thinking; reasoning_format="hidden"
+#          returns only the final answer (it also satisfies JSON mode, which
+#          rejects "raw"). include_reasoning and reasoning_format are
+#          mutually exclusive, so qwen gets only reasoning_format.
+MODEL_PARAMS: dict[str, dict] = {
+    SMALL: {"reasoning_effort": "low", "include_reasoning": False},
+    LARGE: {"reasoning_effort": "medium", "include_reasoning": False},
+    VERIFIER: {"reasoning_effort": "none", "reasoning_format": "hidden"},
+}
+
+# Gemini 3.5 Flash-Lite has no "off": thinking_level "minimal" is near-off.
+VISION_THINKING_LEVEL = "minimal"
+
+# If a model's DAILY quota is exhausted, callers swap to this model and note it
+# in the Trace. clients.groq_chat signals it with error "daily_quota_exhausted".
+FALLBACK: dict[str, str] = {
+    SMALL: LARGE,
+    LARGE: VERIFIER,
+    VERIFIER: LARGE,
+}
+
+# --- Prices (USD per 1M tokens: input, output) — "equivalent cost" -----------
+# Groq: console.groq.com/docs/models, read 2026-12-05.
+# Gemini 3.5 Flash-Lite: aistudio.google.com/docs/pricing, Standard tier, read
+# 2026-12-05 ($0.30 text/image/video/audio in; $2.50 out incl. thinking tokens).
+# Free tier for all of these is $0; costs are "equivalent $".
+PRICES: dict[str, tuple[float, float]] = {
+    SMALL: (0.17, 0.36),
+    LARGE: (0.33, 0.71),
+    VERIFIER: (0.80, 4.00),
+    VISION: (0.30, 2.50),
+}
+
+# --- Free-tier limits ---------------------------------------------------------
+# Groq free limits (console.groq.com/docs/rate-limits, 2026-12-05), each of the
+# three models: 30 req/min, 1K req/day, 8K tokens/min, 200K tokens/day.
+# Gemini 3.5 Flash-Lite free limits are only shown in AI Studio
+# (aistudio.google.com/rate-limit); kept conservative here.
+# The client-side limiter stays just under these so we wait instead of 429.
+RATE_LIMITS: dict[str, dict[str, int]] = {
+    SMALL: {"rpm": 25, "tpm": 7_000},
+    LARGE: {"rpm": 25, "tpm": 7_000},
+    VERIFIER: {"rpm": 25, "tpm": 7_000},
+    VISION: {"rpm": 8, "tpm": 200_000},
+}
+DEFAULT_RATE_LIMIT = {"rpm": 20, "tpm": 7_000}
+
+# Retry on 429 / transient errors: 3 attempts with exponential backoff.
+MAX_ATTEMPTS = 3
+BACKOFF_SECONDS = (1, 2, 4)
+MAX_RETRY_AFTER_SECONDS = 60
+REQUEST_TIMEOUT_SECONDS = 60
+
+# --- Disk cache + usage log ---------------------------------------------------
+CACHE_DIR = ROOT / "cache"
+USAGE_LOG = ROOT / "usage.jsonl"
+
+
+def cache_enabled() -> bool:
+    """`NEUROROUTE_NO_CACHE=1` disables the disk cache (live latency demos)."""
+    return os.getenv("NEUROROUTE_NO_CACHE", "") not in ("1", "true", "yes")
+
+
+# --- Token caps ---------------------------------------------------------------
+JUDGE_MAX_TOKENS = 150
+VISION_MAX_TOKENS = 512
+RETRIEVAL_K = 3
+RETRIEVAL_CHUNK_CHARS = 400
+
+# --- Routing (Phase 1 values, tune in Phase 6) --------------------------------
+# Rules "confidently easy" -> skip the judge.
+EASY_MAX_COMPLEXITY = 0.25
+EASY_MAX_RISK = 0.2
+
+# Tier mapping.
+T2_MIN_RISK = 0.6
+T2_MIN_COMPLEXITY = 0.7
+T1_MIN_COMPLEXITY = 0.3
+
+# Confidence / escalation.
+CONFIDENCE_THRESHOLD = 0.7   # T0, T1
+VERIFIER_THRESHOLD = 0.75    # T2
+MAX_ESCALATIONS = 2
+
+# Safe defaults when judge / self-rating JSON is malformed.
+DEFAULT_COMPLEXITY = 0.5
+DEFAULT_RISK = 0.3
+DEFAULT_CONFIDENCE = 0.5
+
+# Per tier: answer model, its reasoning effort, answer max_tokens (gpt-oss spends
+# part of max_tokens on hidden reasoning), and whether VERIFIER checks the answer.
+TIER_BUDGETS: dict[str, dict] = {
+    "T0_FAST": {"model": SMALL, "reasoning_effort": "low", "max_tokens": 256, "verify": False},
+    "T1_STANDARD": {"model": LARGE, "reasoning_effort": "low", "max_tokens": 512, "verify": False},
+    "T2_CRITICAL": {"model": LARGE, "reasoning_effort": "high", "max_tokens": 1024, "verify": True},
+}
+
+# Fixed "always big model" pipeline the benchmark compares against.
+BASELINE = {"model": LARGE, "reasoning_effort": "medium", "max_tokens": 512, "retrieval": True}
