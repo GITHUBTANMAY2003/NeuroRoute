@@ -5,3 +5,4 @@ chroma_db/
 cache/
 usage.jsonl
 .DS_Store
+.claude/
