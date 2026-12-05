@@ -20,7 +20,7 @@
 - Benchmark results are saved to disk; the demo never runs the benchmark live.
 - Unit tests never call real APIs (clients are mocked); live checks are separate scripts.
 - API-only (no local LLMs). Free-tier protection is mandatory:
-  - Disk response cache (`cache/` folder, key = hash of model + messages + params). Same call twice → second is free. `NEUROROUTE_NO_CACHE=1` disables it for live latency demos.
+  - Disk response cache (`cache/` folder, key = hash of model + messages + params). Same call twice → second is free. Non-empty web search results are cached the same way (empty ones are not). `NEUROROUTE_NO_CACHE=1` disables it for live latency demos.
   - Client-side rate limiter per model (default 20 requests/min, below Groq's free limit) — waits instead of hitting 429.
   - Usage counter: every real API call logged to `usage.jsonl` (model, tokens, time); `python scripts/usage_today.py` prints today's calls/tokens per model.
   - Token caps: answer max_tokens per tier budget; retrieval k=3 chunks of ~400 chars; judge max_tokens 300 (SMALL, low reasoning — hidden reasoning counts toward the cap).

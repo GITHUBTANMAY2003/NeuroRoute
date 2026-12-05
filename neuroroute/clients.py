@@ -110,6 +110,30 @@ def _cache_key(payload: dict) -> str:
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
+def cache_get_json(payload: dict):
+    """Cached JSON value for this request payload, or None (also when cache is off)."""
+    if not config.cache_enabled():
+        return None
+    path = config.CACHE_DIR / f"{_cache_key(payload)}.json"
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def cache_put_json(payload: dict, value) -> None:
+    if not config.cache_enabled():
+        return
+    try:
+        config.CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        path = config.CACHE_DIR / f"{_cache_key(payload)}.json"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+
+
 def _cache_get(key: str) -> LLMResult | None:
     if not config.cache_enabled():
         return None

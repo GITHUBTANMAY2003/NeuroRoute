@@ -1,0 +1,202 @@
+"""Executor: run a graph's nodes in order and build the answer from their context.
+
+vision -> retrieval -> tool -> answer. Each node appends a NodeRecord to the trace.
+A failed vision or tool node is noted and the pipeline keeps going; the answer
+prompt then tells the model what was missing. `verify` nodes are not run here: the
+confidence step (Phase 5) runs them, because their score decides escalation.
+"""
+from __future__ import annotations
+
+import re
+import time
+
+from neuroroute import config
+from neuroroute.clients import groq_chat
+from neuroroute.components.retrieval import retrieve
+from neuroroute.components.tools import calculator, web_search
+from neuroroute.components.vision import describe_image
+from neuroroute.graph import Graph, Node, Tier
+from neuroroute.trace import NodeRecord, Trace, cost_of
+
+# --- Calculator expression extraction (pattern matching, no LLM) --------------
+
+_NUM = r"\$?\d[\d,]*(?:\.\d+)?"
+_OP = r"(?:\*\*|[-+*/×÷^]|\s[xX]\s)"
+_PCT_OF = re.compile(rf"{_NUM}\s*%\s*of\s*{_NUM}", re.IGNORECASE)
+_ARITH = re.compile(rf"\(*\s*{_NUM}%?\s*\)*(?:\s*{_OP}\s*\(*\s*{_NUM}%?\s*\)*)+")
+_SQRT = re.compile(rf"(?:sqrt|square root of)\s*\(?\s*{_NUM}\s*\)?", re.IGNORECASE)
+_POWER_WORD = re.compile(rf"{_NUM}\s*(?:squared|cubed)\b", re.IGNORECASE)
+# Things that look like arithmetic but aren't: dates, times, phone numbers, ranges.
+_NOT_MATH = re.compile(
+    r"\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}/\d{1,2}/\d{2,4}\b|\b\d{1,2}:\d{2}\b|\b\d{3}-\d{4}\b"
+    r"|\b\d+\s*-\s*\d+\s*(?:days?|weeks?|years?|hours?|minutes?|%)")
+
+
+def extract_expression(query: str) -> str | None:
+    """The longest clean arithmetic expression in the question, or None.
+
+    A candidate only counts if the safe calculator can evaluate it.
+    """
+    text = _NOT_MATH.sub(" ", query or "")
+    candidates: list[str] = []
+    for rx in (_PCT_OF, _ARITH, _SQRT, _POWER_WORD):
+        candidates += [m.group(0).strip(" ?.,") for m in rx.finditer(text)]
+    for expr in sorted(candidates, key=len, reverse=True):
+        if _balanced(expr) and not calculator(expr).startswith("error"):
+            return expr
+    return None
+
+
+def _balanced(expr: str) -> bool:
+    depth = 0
+    for ch in expr:
+        depth += (ch == "(") - (ch == ")")
+        if depth < 0:
+            return False
+    return depth == 0
+
+
+# --- Answer prompt ------------------------------------------------------------
+
+ANSWER_SYSTEM = (
+    "You are a helpful assistant. Answer the user's question directly and concisely: a few "
+    "sentences unless more detail is genuinely needed. Use the context provided when it is "
+    "relevant. For facts about the company NovaPay, rely on the knowledge-base excerpts, not memory. "
+    "For current events, rely on the search results. If a calculator result is given, use it."
+)
+T2_SYSTEM = (
+    " This question is high-stakes or complex. Be careful and precise, state the important caveats, "
+    "and recommend consulting a qualified professional where appropriate."
+)
+NOTE_SEARCH_DOWN = (
+    "Live web search was not available for this question. Answer from your own knowledge and say "
+    "clearly that live search wasn't available, so the information may be out of date."
+)
+NOTE_CALC_SKIPPED = "No calculator was run. Do the arithmetic yourself carefully and show the key step."
+NOTE_CALC_FAILED = "The calculator could not evaluate the expression. Do the arithmetic yourself carefully."
+NOTE_VISION_DOWN = (
+    "An image was attached but could not be analysed (vision unavailable). Say so, and answer as "
+    "well as you can without it."
+)
+NOTE_KB_EMPTY = (
+    "The NovaPay knowledge base returned nothing. If the answer needs NovaPay-specific details, say "
+    "you don't have them instead of guessing."
+)
+
+
+def build_answer_messages(query: str, tier: Tier, ctx: dict) -> list[dict]:
+    system = ANSWER_SYSTEM + (T2_SYSTEM if tier == Tier.T2_CRITICAL else "")
+    parts: list[str] = []
+    if ctx.get("image_description"):
+        parts.append(f"Image notes (from a vision model):\n{ctx['image_description']}")
+    if ctx.get("chunks"):
+        parts.append("NovaPay knowledge base excerpts:\n" + "\n".join(f"- {c}" for c in ctx["chunks"]))
+    if ctx.get("calc"):
+        expr, result = ctx["calc"]
+        parts.append(f"Calculator: {expr} = {result}")
+    if ctx.get("search"):
+        parts.append("Web search results:\n" + "\n".join(f"- {r}" for r in ctx["search"]))
+    if ctx.get("notes"):
+        parts.append("Notes:\n" + "\n".join(f"- {n}" for n in ctx["notes"]))
+    question = query.strip() or "(No text: the user only sent an image. Say briefly what it shows.)"
+    parts.append(f"Question: {question}")
+    return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
+
+
+# --- Node runners -------------------------------------------------------------
+
+def _record(trace: Trace, name: str, node: Node, ms: float, note: str = "",
+            tokens_in: int = 0, tokens_out: int = 0) -> None:
+    model = node.model
+    trace.nodes.append(NodeRecord(
+        name=name, kind=node.kind, model=model, tokens_in=tokens_in, tokens_out=tokens_out,
+        ms=ms, cost_usd=cost_of(model, tokens_in, tokens_out) if model else 0.0, note=note))
+
+
+def _run_vision(node: Node, query: str, image: bytes | None, trace: Trace, ctx: dict) -> None:
+    if not image:
+        _record(trace, "vision", node, 0.0, "vision_failed: no image attached")
+        ctx["notes"].append(NOTE_VISION_DOWN)
+        return
+    r = describe_image(image, query)
+    if r.ok and r.text:
+        ctx["image_description"] = r.text
+        _record(trace, "vision", node, r.ms, "", r.tokens_in, r.tokens_out)
+    else:
+        ctx["notes"].append(NOTE_VISION_DOWN)
+        _record(trace, "vision", node, r.ms, f"vision_failed: {r.error or 'empty'}", r.tokens_in, r.tokens_out)
+
+
+def _run_retrieval(node: Node, query: str, trace: Trace, ctx: dict) -> None:
+    start = time.perf_counter()
+    chunks = retrieve(query, k=node.params.get("k", config.RETRIEVAL_K))
+    ms = (time.perf_counter() - start) * 1000
+    if chunks:
+        ctx["chunks"] = chunks
+        _record(trace, "retrieval", node, ms, f"{len(chunks)} chunks")
+    else:
+        ctx["notes"].append(NOTE_KB_EMPTY)
+        _record(trace, "retrieval", node, ms, "retrieval_failed: no chunks")
+
+
+def _run_tool(node: Node, query: str, trace: Trace, ctx: dict) -> None:
+    tool = node.params.get("tool", "none")
+    start = time.perf_counter()
+    if tool == "calc":
+        expr = extract_expression(query)
+        if expr is None:
+            ctx["notes"].append(NOTE_CALC_SKIPPED)
+            _record(trace, "tool:calc", node, (time.perf_counter() - start) * 1000,
+                    "calc_skipped: no clean expression; answer model does the math")
+            return
+        result = calculator(expr)
+        ms = (time.perf_counter() - start) * 1000
+        if result.startswith("error"):
+            ctx["notes"].append(NOTE_CALC_FAILED)
+            _record(trace, "tool:calc", node, ms, f"tool_failed: {expr} -> {result}")
+        else:
+            ctx["calc"] = (expr, result)
+            _record(trace, "tool:calc", node, ms, f"{expr} = {result}")
+    elif tool == "search":
+        results = web_search(query.strip(), n=config.SEARCH_RESULTS)
+        ms = (time.perf_counter() - start) * 1000
+        if results:
+            ctx["search"] = results
+            _record(trace, "tool:search", node, ms, f"{len(results)} results")
+        else:
+            ctx["notes"].append(NOTE_SEARCH_DOWN)
+            _record(trace, "tool:search", node, ms, "tool_failed: search returned nothing; answered from model knowledge")
+    else:
+        _record(trace, f"tool:{tool}", node, 0.0, f"tool_failed: unknown tool {tool!r}")
+
+
+def _run_answer(node: Node, query: str, tier: Tier, trace: Trace, ctx: dict) -> str:
+    r = groq_chat(
+        node.model,
+        build_answer_messages(query, tier, ctx),
+        max_tokens=node.params.get("max_tokens", 512),
+        reasoning_effort=node.params.get("reasoning_effort"),
+    )
+    note = node.params.get("reasoning_effort", "") or ""
+    if not r.ok:
+        note = f"answer_failed: {r.error}"
+    _record(trace, "answer", node, r.ms, note, r.tokens_in, r.tokens_out)
+    return r.text if r.ok else ""
+
+
+def execute(graph: Graph, query: str, image: bytes | None, trace: Trace) -> str:
+    """Run the graph; return the answer text ("" if the answer model failed)."""
+    ctx: dict = {"notes": []}
+    answer = ""
+    for node in graph.nodes:
+        if node.kind == "vision":
+            _run_vision(node, query, image, trace, ctx)
+        elif node.kind == "retrieval":
+            _run_retrieval(node, query, trace, ctx)
+        elif node.kind == "tool":
+            _run_tool(node, query, trace, ctx)
+        elif node.kind == "answer":
+            answer = _run_answer(node, query, graph.tier, trace, ctx)
+        # "verify" runs in the confidence step (Phase 5).
+    trace.answer = answer
+    return answer

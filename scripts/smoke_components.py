@@ -46,7 +46,7 @@ def main() -> None:
 
     image = (config.ROOT / "benchmark" / "images" / "receipt.jpg").read_bytes()
     r, ms = timed(describe_image, image, "What is the total on this receipt?")
-    print(f"\n[vision] {ms:.0f} ms wall, {r.ms:.0f} ms API  ok={r.ok}  tokens in/out {r.tokens_in}/{r.tokens_out}"
+    print(f"\n[vision, focused] {ms:.0f} ms wall, {r.ms:.0f} ms API  ok={r.ok}  tokens in/out {r.tokens_in}/{r.tokens_out}"
           f"  model={config.VISION}")
     print("   " + r.text.replace("\n", "\n   "))
     if r.error:

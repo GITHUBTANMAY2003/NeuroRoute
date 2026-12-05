@@ -84,6 +84,43 @@ def test_search_no_results_returns_empty(monkeypatch):
     assert web_search("anything") == []
 
 
+class _CountingDDGS:
+    calls = 0
+
+    def __init__(self, results):
+        self._results = results
+
+    def __call__(self, **_):
+        _CountingDDGS.calls += 1
+        return _FakeDDGS(results=self._results)
+
+
+def test_search_cache_hit_skips_network(monkeypatch):
+    _CountingDDGS.calls = 0
+    rows = [{"title": "T", "body": "B", "href": "https://x"}]
+    _install_ddgs(monkeypatch, _CountingDDGS(rows))
+    first = web_search("spacex news")
+    second = web_search("spacex news")
+    assert first == second == ["T — B (https://x)"]
+    assert _CountingDDGS.calls == 1
+
+
+def test_search_empty_is_not_cached(monkeypatch):
+    _CountingDDGS.calls = 0
+    _install_ddgs(monkeypatch, _CountingDDGS([]))
+    assert web_search("q") == [] and web_search("q") == []
+    assert _CountingDDGS.calls == 2
+
+
+def test_search_no_cache_env(monkeypatch):
+    monkeypatch.setenv("NEUROROUTE_NO_CACHE", "1")
+    _CountingDDGS.calls = 0
+    _install_ddgs(monkeypatch, _CountingDDGS([{"title": "T", "body": "B", "href": "h"}]))
+    web_search("q")
+    web_search("q")
+    assert _CountingDDGS.calls == 2
+
+
 def test_search_drops_duplicates(monkeypatch):
     rows = [{"title": "A", "body": "a", "href": "https://x/a"}] * 2 + [
         {"title": "B", "body": "b", "href": "https://x/b"}, {"title": "C", "body": "c", "href": "https://x/c"}]
@@ -201,7 +238,34 @@ def test_vision_prompt_includes_query(monkeypatch):
     r = vision.describe_image(PNG, "What is the total on this receipt?")
     assert r.ok and r.text == "TOTAL $43.84"
     assert "What is the total on this receipt?" in seen["prompt"]
+    assert "ONLY the information" in seen["prompt"] and "Do not transcribe" in seen["prompt"]
     assert config.VISION == "gemini-3.5-flash-lite"
+
+
+def test_vision_is_capped_at_150_tokens(monkeypatch):
+    fake_kwargs = {}
+
+    class FakeGemini:
+        def __init__(self):
+            self.models = SimpleNamespace(generate_content=self.gen)
+
+        def gen(self, **kwargs):
+            fake_kwargs.update(kwargs)
+            return SimpleNamespace(text="ok", usage_metadata=SimpleNamespace(
+                prompt_token_count=1, candidates_token_count=1, thoughts_token_count=0))
+
+    monkeypatch.setattr(clients, "_get_gemini_client", lambda: FakeGemini())
+    vision.describe_image(PNG, "total?")
+    assert config.VISION_MAX_TOKENS == 150
+    assert fake_kwargs["config"].max_output_tokens == 150
+
+
+def test_vision_without_question_uses_general_prompt(monkeypatch):
+    seen = {}
+    monkeypatch.setattr(vision, "gemini_vision",
+                        lambda img, prompt: seen.update(p=prompt) or clients.LLMResult("x", 1, 1, 1.0, True))
+    vision.describe_image(PNG, "  ")
+    assert "without a question" in seen["p"]
 
 
 # --- Test images --------------------------------------------------------------

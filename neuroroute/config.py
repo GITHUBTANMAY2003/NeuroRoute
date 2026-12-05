@@ -90,7 +90,8 @@ def cache_enabled() -> bool:
 # toward max_tokens, so ~300 leaves room for the JSON itself.
 JUDGE_MAX_TOKENS = 300
 JUDGE_REASONING_EFFORT = "low"
-VISION_MAX_TOKENS = 512
+# Focused vision: Gemini extracts only what the question needs (not a full transcript).
+VISION_MAX_TOKENS = 150
 RETRIEVAL_K = 3
 RETRIEVAL_CHUNK_CHARS = 400
 

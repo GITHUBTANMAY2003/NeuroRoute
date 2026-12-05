@@ -7,6 +7,7 @@ import operator
 import re
 
 from neuroroute import config
+from neuroroute.clients import cache_get_json, cache_put_json
 
 _BIN_OPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -88,7 +89,22 @@ def calculator(expr: str) -> str:
 
 
 def web_search(query: str, n: int = 3) -> list[str]:
-    """Top-n DuckDuckGo results as 'title — snippet (url)'. [] on any error or no results."""
+    """Top-n DuckDuckGo results as 'title — snippet (url)'. [] on any error or no results.
+
+    Non-empty results are disk-cached like model calls (NEUROROUTE_NO_CACHE=1 disables);
+    empty results are never cached, so a flaky search is retried next time.
+    """
+    payload = {"provider": "ddgs", "query": query.strip(), "n": n}
+    cached = cache_get_json(payload)
+    if isinstance(cached, list) and cached:
+        return cached
+    results = _search_live(query, n)
+    if results:
+        cache_put_json(payload, results)
+    return results
+
+
+def _search_live(query: str, n: int) -> list[str]:
     try:
         from ddgs import DDGS
 
