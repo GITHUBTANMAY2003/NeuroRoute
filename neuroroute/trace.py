@@ -47,6 +47,11 @@ class Trace:
     def total_cost(self) -> float:
         return round(sum(n.cost_usd for n in self.nodes), 10)
 
+    @property
+    def judge_ran(self) -> bool:
+        """True if the estimator called the LLM judge (for the judge call rate)."""
+        return any(n.name == "estimator_judge" for n in self.nodes)
+
     def to_dict(self) -> dict:
         estimate = self.estimate
         if is_dataclass(estimate):
@@ -60,6 +65,7 @@ class Trace:
             "confidence": self.confidence,
             "escalations": self.escalations,
             "answer": self.answer,
+            "judge_ran": self.judge_ran,
             "total_ms": self.total_ms,
             "total_cost": self.total_cost,
         }

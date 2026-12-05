@@ -68,7 +68,7 @@ tests/
 - `groq_chat(model: str, messages: list[dict], max_tokens: int = 512, json_mode: bool = False, temperature: float = 0.2, reasoning_effort: str|None = None) -> LLMResult` (reasoning_effort overrides the model default; tiers pass their budget's effort)
 - `gemini_vision(image_bytes: bytes, prompt: str) -> LLMResult`
 - `NodeRecord(name: str, kind: str, model: str|None, tokens_in: int, tokens_out: int, ms: float, cost_usd: float, note: str = "")`
-- `Trace(query, has_image, estimate: Estimate|None, tiers_tried: list[str], nodes: list[NodeRecord], confidence: float, escalations: int, answer: str)` with properties `total_ms`, `total_cost`, and `to_dict()`
+- `Trace(query, has_image, estimate: Estimate|None, tiers_tried: list[str], nodes: list[NodeRecord], confidence: float, escalations: int, answer: str)` with properties `total_ms`, `total_cost`, `judge_ran` (estimator called the LLM judge — for the judge call rate), and `to_dict()`. The estimator always adds an `estimator_rules` node (note says why the judge was skipped or called) and an `estimator_judge` node only when it ran.
 - `cost_of(model: str, tokens_in: int, tokens_out: int) -> float`
 - `Estimate(complexity: float, risk: float, needs_retrieval: bool, needs_tool: Literal["none","calc","search"], needs_vision: bool, source: Literal["rules","judge"])`
 - `Tier = Enum("T0_FAST","T1_STANDARD","T2_CRITICAL")`; `Node(kind: Literal["vision","retrieval","tool","answer","verify"], model: str|None, params: dict)`; `Graph(tier: Tier, nodes: list[Node], budget: dict)`

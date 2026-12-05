@@ -1,0 +1,111 @@
+"""Tools: a safe calculator (AST only, never eval) and DuckDuckGo web search."""
+from __future__ import annotations
+
+import ast
+import math
+import operator
+import re
+
+from neuroroute import config
+
+_BIN_OPS = {
+    ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+    ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod,
+    ast.Pow: operator.pow,
+}
+_UNARY_OPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
+_FUNCS = {"sqrt": math.sqrt, "abs": abs, "round": round, "log": math.log, "log10": math.log10,
+          "exp": math.exp, "sin": math.sin, "cos": math.cos, "tan": math.tan,
+          "floor": math.floor, "ceil": math.ceil}
+_CONSTS = {"pi": math.pi, "e": math.e}
+
+
+class CalcError(ValueError):
+    pass
+
+
+def _normalise(expr: str) -> str:
+    s = expr.strip().rstrip("?=. ")
+    s = s.replace("×", "*").replace("÷", "/").replace("^", "**").replace("−", "-")
+    s = re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)                      # 2,340 -> 2340
+    s = re.sub(r"\$\s*(?=\d)", "", s)                               # $12 -> 12
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*%\s*of\s*", r"(\1/100)*", s, flags=re.I)  # 17% of 2340
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*%", r"(\1/100)", s)              # 15% -> (15/100)
+    s = re.sub(r"\bsquare root of\s*(\d+(?:\.\d+)?)", r"sqrt(\1)", s, flags=re.I)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*squared\b", r"(\1**2)", s, flags=re.I)
+    s = re.sub(r"(\d+(?:\.\d+)?)\s*cubed\b", r"(\1**3)", s, flags=re.I)
+    s = re.sub(r"(?<=\d)\s*[xX]\s*(?=\d)", "*", s)                  # 3 x 4 -> 3*4
+    return s
+
+
+def _eval(node: ast.AST) -> float:
+    if isinstance(node, ast.Expression):
+        return _eval(node.body)
+    if isinstance(node, ast.Constant) and type(node.value) in (int, float):
+        return node.value
+    if isinstance(node, ast.Name) and node.id in _CONSTS:
+        return _CONSTS[node.id]
+    if isinstance(node, ast.UnaryOp) and type(node.op) in _UNARY_OPS:
+        return _UNARY_OPS[type(node.op)](_eval(node.operand))
+    if isinstance(node, ast.BinOp) and type(node.op) in _BIN_OPS:
+        left, right = _eval(node.left), _eval(node.right)
+        if isinstance(node.op, ast.Pow) and (abs(right) > config.CALC_MAX_EXPONENT
+                                             or abs(left) > 1e6 and abs(right) > 10):
+            raise CalcError("exponent too large")
+        result = _BIN_OPS[type(node.op)](left, right)
+        if isinstance(result, (int, float)) and abs(result) > config.CALC_MAX_ABS_RESULT:
+            raise CalcError("result too large")
+        return result
+    if (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in _FUNCS
+            and not node.keywords and len(node.args) <= 2):
+        return _FUNCS[node.func.id](*(_eval(a) for a in node.args))
+    raise CalcError(f"unsupported expression: {type(node).__name__}")
+
+
+def _format(value: float) -> str:
+    if isinstance(value, bool):
+        raise CalcError("unsupported result")
+    if isinstance(value, int):
+        return str(value)
+    if value == int(value) and abs(value) < 1e15:
+        return str(int(value))
+    return f"{value:.10g}"
+
+
+def calculator(expr: str) -> str:
+    """Evaluate arithmetic safely. Returns the result, or a string starting with 'error:'."""
+    if not expr or len(expr) > config.CALC_MAX_EXPR_CHARS:
+        return "error: empty or too long expression"
+    try:
+        tree = ast.parse(_normalise(expr), mode="eval")
+        return _format(_eval(tree))
+    except ZeroDivisionError:
+        return "error: division by zero"
+    except CalcError as exc:
+        return f"error: {exc}"
+    except (SyntaxError, ValueError, TypeError, OverflowError) as exc:
+        return f"error: invalid expression ({type(exc).__name__})"
+
+
+def web_search(query: str, n: int = 3) -> list[str]:
+    """Top-n DuckDuckGo results as 'title — snippet (url)'. [] on any error or no results."""
+    try:
+        from ddgs import DDGS
+
+        # Ask for a few extra: engines sometimes return the same page twice.
+        results = DDGS(timeout=config.SEARCH_TIMEOUT_SECONDS).text(query, max_results=n + 2) or []
+        out, seen = [], set()
+        for r in results:
+            title = (r.get("title") or "").strip()
+            body = (r.get("body") or "").strip()
+            href = (r.get("href") or "").strip()
+            key = href or (title, body)
+            if not (title or body) or key in seen:
+                continue
+            seen.add(key)
+            out.append(f"{title} — {body} ({href})" if href else f"{title} — {body}")
+            if len(out) == n:
+                break
+        return out
+    except Exception:  # noqa: BLE001 - any failure means "no tool output"
+        return []

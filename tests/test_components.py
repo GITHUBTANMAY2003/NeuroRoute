@@ -1,0 +1,219 @@
+from __future__ import annotations
+
+import sys
+from types import SimpleNamespace
+
+import pytest
+
+from neuroroute import clients, config
+from neuroroute.components import retrieval, tools, vision
+from neuroroute.components.tools import calculator, web_search
+
+
+# --- Calculator ---------------------------------------------------------------
+
+def test_calculator():
+    assert calculator("0.17*2340") == "397.8"
+    out = calculator("__import__('os')")
+    assert out.startswith("error")
+
+
+def test_calculator_never_executes_code(tmp_path):
+    marker = tmp_path / "pwned"
+    for expr in [f"__import__('os').system('touch {marker}')", f"open('{marker}', 'w')",
+                 "().__class__", "(lambda: 1)()", "[1,2][0]", "a.b", "exec('1')", "abs(x=1)"]:
+        assert calculator(expr).startswith("error"), expr
+    assert not marker.exists()
+
+
+@pytest.mark.parametrize("expr,expected", [
+    ("17% of 2340", "397.8"),
+    ("2,340 * 0.17", "397.8"),
+    ("(12.5 + 7.5) * 4", "80"),
+    ("2^10", "1024"),
+    ("3 x 4", "12"),
+    ("sqrt(144) + 1", "13"),
+    ("square root of 81", "9"),
+    ("7 squared", "49"),
+    ("-5 + 2", "-3"),
+    ("10 / 4", "2.5"),
+    ("$40.50 * 8.25%", "3.34125"),
+    ("1/3", "0.3333333333"),
+])
+def test_calculator_values(expr, expected):
+    assert calculator(expr) == expected
+
+
+@pytest.mark.parametrize("expr", ["1/0", "10**1000", "9**9**9", "", "x" * 300, "2 +", "sqrt(-1)",
+                                  "What is 17% of 2,340?"])  # prose -> Phase 4 extracts the expression
+def test_calculator_rejects_bad_or_huge(expr):
+    assert calculator(expr).startswith("error")
+
+
+# --- Web search ---------------------------------------------------------------
+
+class _FakeDDGS:
+    def __init__(self, results=None, exc=None, **_):
+        self._results, self._exc = results, exc
+
+    def text(self, query, max_results=3):
+        if self._exc:
+            raise self._exc
+        return self._results
+
+
+def _install_ddgs(monkeypatch, factory):
+    monkeypatch.setitem(sys.modules, "ddgs", SimpleNamespace(DDGS=factory))
+
+
+def test_search_failure_returns_empty(monkeypatch):
+    _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(exc=RuntimeError("ratelimited")))
+    assert web_search("anything") == []
+
+
+def test_search_constructor_failure_returns_empty(monkeypatch):
+    def boom(**_):
+        raise ConnectionError("offline")
+
+    _install_ddgs(monkeypatch, boom)
+    assert web_search("anything") == []
+
+
+def test_search_no_results_returns_empty(monkeypatch):
+    _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(results=None))
+    assert web_search("anything") == []
+
+
+def test_search_drops_duplicates(monkeypatch):
+    rows = [{"title": "A", "body": "a", "href": "https://x/a"}] * 2 + [
+        {"title": "B", "body": "b", "href": "https://x/b"}, {"title": "C", "body": "c", "href": "https://x/c"}]
+    _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(results=rows))
+    assert [r[0] for r in web_search("q", n=3)] == ["A", "B", "C"]
+
+
+def test_search_formats_top_n(monkeypatch):
+    rows = [{"title": f"T{i}", "body": f"B{i}", "href": f"https://x/{i}"} for i in range(5)]
+    _install_ddgs(monkeypatch, lambda **k: _FakeDDGS(results=rows))
+    assert web_search("q", n=3) == ["T0 — B0 (https://x/0)", "T1 — B1 (https://x/1)", "T2 — B2 (https://x/2)"]
+
+
+# --- Retrieval ----------------------------------------------------------------
+
+def test_chunk_markdown_prefixes_title_and_caps_size():
+    text = "# Refund Policy\n\n" + "\n\n".join(f"Paragraph {i}. " + "word " * 40 for i in range(4))
+    chunks = retrieval.chunk_markdown(text, max_chars=400)
+    assert len(chunks) >= 4
+    assert all(c.startswith("[Refund Policy] ") for c in chunks)
+    assert all(len(c) <= 400 + len("[Refund Policy] ") for c in chunks)
+
+
+@pytest.fixture(scope="module")
+def kb_index(tmp_path_factory):
+    """Index the real data/kb once into a temp chroma dir (local embeddings, no API)."""
+    path = tmp_path_factory.mktemp("chroma")
+    mp = pytest.MonkeyPatch()
+    mp.setattr(config, "CHROMA_DIR", path)
+    mp.setattr(retrieval, "_clients", {})
+    retrieval.build_index("data/kb")
+    yield path
+    mp.undo()
+
+
+def test_retrieve_refund(kb_index, monkeypatch):
+    monkeypatch.setattr(config, "CHROMA_DIR", kb_index)
+    chunks = retrieval.retrieve("refund window")
+    assert len(chunks) == 3
+    assert chunks[0].startswith("[NovaPay Refund Policy]")
+    assert any("45 days" in c for c in chunks)
+    assert "**" not in chunks[0]
+
+
+def test_retrieve_refund_full_question_ranks_window_first(kb_index, monkeypatch):
+    monkeypatch.setattr(config, "CHROMA_DIR", kb_index)
+    chunks = retrieval.retrieve("How long is the refund window for card payments?")
+    assert "45 days" in chunks[0]
+
+
+@pytest.mark.parametrize("query,title,fact", [
+    ("How long does KYC manual review take?", "NovaPay KYC", "2 business days"),
+    ("What does the Pro plan cost per month?", "NovaPay Plans", "$79/month"),
+    ("When is phone support open on Saturday?", "NovaPay Support Hours", "10:00 am to 4:00 pm"),
+])
+def test_retrieve_other_docs(kb_index, monkeypatch, query, title, fact):
+    monkeypatch.setattr(config, "CHROMA_DIR", kb_index)
+    chunks = retrieval.retrieve(query)
+    assert any(c.startswith(f"[{title}") and fact in c for c in chunks)
+
+
+def test_retrieve_failure_returns_empty(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("chroma broke")
+
+    monkeypatch.setattr(retrieval, "_collection", boom)
+    monkeypatch.setattr(retrieval, "build_index", boom)
+    assert retrieval.retrieve("refund window") == []
+
+
+def test_kb_has_6_to_8_docs():
+    docs = sorted(config.KB_DIR.glob("*.md"))
+    assert 6 <= len(docs) <= 8
+
+
+# --- Vision -------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+def test_vision_no_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr(clients, "load_dotenv", lambda *a, **k: None)
+    r = vision.describe_image(PNG, "What is the total?")
+    assert r.ok is False
+    assert r.text.startswith("vision unavailable")
+
+
+def test_vision_empty_image():
+    r = vision.describe_image(b"", "q")
+    assert r.ok is False and r.text.startswith("vision unavailable")
+
+
+def test_vision_api_error_is_unavailable(monkeypatch):
+    class Err(Exception):
+        code = 404
+
+    def gen(**kwargs):
+        raise Err("NOT_FOUND")
+
+    monkeypatch.setattr(clients, "_get_gemini_client",
+                        lambda: SimpleNamespace(models=SimpleNamespace(generate_content=gen)))
+    r = vision.describe_image(PNG, "q")
+    assert r.ok is False and r.text.startswith("vision unavailable") and "404" in r.error
+
+
+def test_vision_prompt_includes_query(monkeypatch):
+    seen = {}
+
+    def fake(image_bytes, prompt):
+        seen["prompt"] = prompt
+        return clients.LLMResult("TOTAL $43.84", 1100, 8, 900.0, True, None)
+
+    monkeypatch.setattr(vision, "gemini_vision", fake)
+    r = vision.describe_image(PNG, "What is the total on this receipt?")
+    assert r.ok and r.text == "TOTAL $43.84"
+    assert "What is the total on this receipt?" in seen["prompt"]
+    assert config.VISION == "gemini-3.5-flash-lite"
+
+
+# --- Test images --------------------------------------------------------------
+
+def test_test_images_exist_and_receipt_math_adds_up():
+    import json
+    from decimal import Decimal
+
+    images = config.ROOT / "benchmark" / "images"
+    assert (images / "receipt.jpg").stat().st_size > 10_000
+    assert (images / "bar_chart.png").stat().st_size > 5_000
+    receipt = json.loads((images / "expected.json").read_text())[0]
+    subtotal = sum(Decimal(v) for v in receipt["items"].values())
+    assert f"{subtotal:.2f}" == receipt["subtotal"]
+    assert Decimal(receipt["subtotal"]) + Decimal(receipt["tax"]) == Decimal(receipt["total"])

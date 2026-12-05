@@ -94,10 +94,27 @@ VISION_MAX_TOKENS = 512
 RETRIEVAL_K = 3
 RETRIEVAL_CHUNK_CHARS = 400
 
+# --- Components (Phase 3) -----------------------------------------------------
+KB_DIR = ROOT / "data" / "kb"
+CHROMA_DIR = ROOT / "chroma_db"
+KB_COLLECTION = "novapay_kb"
+SEARCH_RESULTS = 3
+SEARCH_TIMEOUT_SECONDS = 8
+# Calculator safety caps (no eval; AST only).
+CALC_MAX_EXPR_CHARS = 200
+CALC_MAX_EXPONENT = 100
+CALC_MAX_ABS_RESULT = 1e100
+
 # --- Routing (Phase 1 values, tune in Phase 6) --------------------------------
-# Rules "confidently easy" -> skip the judge.
+# Rules are confident (judge skipped) on a clear signal with no ambiguity, or when
+# the query is trivially easy: complexity < 0.25 AND risk < 0.2 AND no flags.
 EASY_MAX_COMPLEXITY = 0.25
 EASY_MAX_RISK = 0.2
+# Above this many words a query counts as long/multi-part -> ambiguous -> judge.
+LONG_QUERY_WORDS = 40
+# With no signal at all, only queries this short count as trivially easy;
+# longer plain questions have "no clear signal" -> judge.
+TRIVIAL_MAX_WORDS = 15
 
 # Tier mapping.
 T2_MIN_RISK = 0.6

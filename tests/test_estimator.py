@@ -48,38 +48,94 @@ def test_trivial_query_skips_judge(judge):
     e, trace = run("What is the capital of France?")
     assert e.source == "rules"
     assert mock.calls == []
-    assert trace.nodes == [] and trace.estimate == e
+    assert trace.estimate == e and trace.judge_ran is False
+    (node,) = trace.nodes
+    assert (node.name, node.model, node.tokens_in, node.cost_usd) == ("estimator_rules", None, 0, 0.0)
+    assert node.note == "judge skipped (trivially easy)"
 
 
 def test_math_flags_calc(judge):
-    judge()  # judge says "none"; the rule hit must win
+    mock = judge()
     e, _ = run("What is 17% of 2340?")
     assert e.needs_tool == "calc"
+    assert mock.calls == []  # clean arithmetic is a clear signal
 
 
 def test_recency_flags_search(judge):
-    judge()
+    mock = judge()
     e, _ = run("latest news on SpaceX launch")
     assert e.needs_tool == "search"
+    assert mock.calls == []
 
 
 def test_medical_high_risk(judge):
-    judge({"complexity": 0.3, "risk": 0.2, "needs_retrieval": False, "needs_tool": "none"})
+    mock = judge()
     e, _ = run("What dosage of ibuprofen is safe with warfarin?")
-    assert e.risk >= 0.6  # max(rules, judge) keeps the rule risk
+    assert e.risk >= 0.6
+    assert mock.calls == []
 
 
 def test_image_sets_vision(judge):
-    judge()
+    mock = judge()
     e, _ = run("hello", has_image=True)
     assert e.needs_vision is True
+    assert mock.calls == []
 
 
 def test_judge_bad_json_falls_back(judge):
     judge("not json")
     e, trace = run("Explain why the sky appears blue during the day")
     assert e.complexity == 0.5 and e.risk == 0.3
-    assert trace.nodes[0].note == "judge_bad_json"
+    assert trace.nodes[-1].note == "judge_bad_json"
+
+
+# --- When the judge runs --------------------------------------------------------
+
+@pytest.mark.parametrize("query,has_image,flag", [
+    ("What is NovaPay's refund policy for card payments?", False, "retrieval"),
+    ("What dosage of ibuprofen is safe to take with warfarin?", False, "high risk"),
+    ("My landlord kept my deposit. Can I sue him?", False, "high risk"),
+    ("What is 17% of 2340?", False, "calc"),
+    ("sqrt(144) + 12.5 * 8", False, "calc"),
+    ("What's the latest news on the SpaceX Starship launch?", False, "search"),
+    ("What is the total on this receipt?", True, "vision"),
+    ("", True, "vision"),
+])
+def test_clear_signal_skips_judge(judge, query, has_image, flag):
+    mock = judge()
+    e, trace = run(query, has_image)
+    assert mock.calls == [] and e.source == "rules" and not trace.judge_ran
+    assert flag in trace.nodes[0].note and trace.nodes[0].note.startswith("judge skipped")
+
+
+@pytest.mark.parametrize("query,why", [
+    ("A bat and a ball cost $1.10 in total. The bat costs $1 more than the ball. How much is the ball?",
+     "tricky"),
+    ("How many r's are in strawberry?", "tricky"),
+    ("Compare PostgreSQL and MongoDB for a fintech startup: 1) consistency, 2) scaling, 3) cost", "multi"),
+    ("Should I invest in index funds?", "mild risk only"),
+    ("I keep reading about photosynthesis in my biology class and I want to understand how plants "
+     "turn sunlight water and carbon dioxide into sugar and oxygen inside the leaf cells", "no clear signal"),
+    ("What was the latest inflation rate, and what is 3.2% of 4500?", "search vs calc"),
+    ("How do I sue NovaPay if my refund is late, and what if they refuse?", "tricky"),
+])
+def test_ambiguous_or_unclear_calls_judge(judge, query, why):
+    mock = judge()
+    e, trace = run(query)
+    assert len(mock.calls) == 1 and e.source == "judge" and trace.judge_ran
+    assert why in trace.nodes[0].note and trace.nodes[0].note.startswith("judge called")
+
+
+def test_judge_ran_in_to_dict(judge):
+    judge()
+    _, trace = run("How many r's are in strawberry?")
+    assert trace.to_dict()["judge_ran"] is True
+
+
+def test_photosynthesis_short_is_trivially_easy(judge):
+    mock = judge()
+    _, trace = run("Explain how photosynthesis turns light into chemical energy in plants")
+    assert mock.calls == [] and "trivially easy" in trace.nodes[0].note
 
 
 # --- Judge call + merge -------------------------------------------------------
@@ -99,7 +155,8 @@ def test_judge_node_recorded(judge):
     judge()
     e, trace = run("Explain why the sky appears blue during the day")
     assert e.source == "judge"
-    (node,) = trace.nodes
+    rules_node, node = trace.nodes
+    assert rules_node.name == "estimator_rules" and node.name == "estimator_judge"
     assert (node.kind, node.model, node.tokens_in, node.tokens_out, node.ms) == (
         "estimator", config.SMALL, 120, 60, 210.0)
     assert node.cost_usd > 0 and node.note == "judge ok"
@@ -115,7 +172,8 @@ def test_judge_values_merged_with_rules(judge):
 
 def test_judge_cannot_lower_rule_risk_or_flags(judge):
     judge({"complexity": 0.2, "risk": 0.0, "needs_retrieval": False, "needs_tool": "none"})
-    e, _ = run("What is NovaPay's refund window for card payments?")
+    e, trace = run("Compare the fees of NovaPay's Plus and Pro plans")
+    assert trace.judge_ran
     assert e.needs_retrieval is True
 
 
@@ -123,12 +181,14 @@ def test_judge_api_failure_falls_back(judge):
     judge(ok=False, error="429 RateLimitError")
     e, trace = run("Explain why the sky appears blue during the day")
     assert (e.complexity, e.risk) == (0.5, 0.3)
-    assert trace.nodes[0].note.startswith("judge_failed")
+    assert trace.nodes[-1].note.startswith("judge_failed")
 
 
 def test_fallback_keeps_rule_flags_and_higher_risk(judge):
     judge("{oops")
-    e, _ = run("What dosage of ibuprofen is safe with warfarin?", has_image=True)
+    e, trace = run("What dosage of ibuprofen is safe with warfarin, and how many hours apart?",
+                   has_image=True)
+    assert trace.judge_ran
     assert e.complexity == 0.5 and e.risk >= 0.6 and e.needs_vision is True
 
 
@@ -150,8 +210,8 @@ def test_parse_judge_rejects(text):
 # --- Rules --------------------------------------------------------------------
 
 @pytest.mark.parametrize("query", ["What is the capital of France?", "Who wrote Romeo and Juliet?", "hi"])
-def test_trivial_rules_are_confidently_easy(query):
-    assert estimator.confidently_easy(rule_features(query, False))
+def test_trivial_rules_are_confident(query):
+    assert estimator.rules_confident(query, False)
 
 
 @pytest.mark.parametrize("query", [
@@ -160,7 +220,7 @@ def test_trivial_rules_are_confidently_easy(query):
     "Compare TCP and UDP",
 ])
 def test_short_but_hard_goes_to_judge(query):
-    assert not estimator.confidently_easy(rule_features(query, False))
+    assert not estimator.rules_confident(query, False)
 
 
 def test_kb_terms_flag_retrieval():

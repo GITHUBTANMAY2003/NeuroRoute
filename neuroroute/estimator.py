@@ -1,13 +1,19 @@
 """Complexity estimator: cheap rules first, SMALL judge only when the rules are unsure.
 
-The cascade spends compute adaptively: a confidently easy query costs ~0 ms and no
-tokens; anything else gets one SMALL call (low reasoning, JSON mode) whose output is
-merged with the rule flags.
+The cascade spends compute adaptively. The rules are confident (no judge call, ~0 ms)
+when they see a clear signal and nothing ambiguous:
+  NovaPay term -> retrieval, strong risk keyword -> high risk, clean arithmetic ->
+  calc, recency word -> search, attached image -> vision
+or when the query is trivially easy. Only queries with no clear signal or ambiguous
+ones (short tricky questions, long or multi-part ones, mild-risk-only, conflicting
+tool cues) get one SMALL call (low reasoning, JSON mode), merged with the rule flags.
+Every trace gets an "estimator_rules" node saying why; "estimator_judge" only if it ran.
 """
 from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Literal
 
@@ -63,11 +69,20 @@ MATH = _rx(
     r"\bsquare root\b", r"\bsqrt\b", r"\bcalculate\b", r"\bcompute\b", r"\bsquared\b",
     r"\bcubed\b", r"\bcompound interest\b", r"\bfactorial\b",
 )
+# A clean arithmetic expression the calculator can take as-is: "17% of 2340",
+# "12.5 * 8", "sqrt(144)", "7 squared". Word problems don't match.
+CLEAN_MATH = _rx(
+    r"\d[\d,]*(?:\.\d+)?\s*[-+*/×^]\s*\(?\s*\d",
+    r"\d+(?:\.\d+)?\s*%\s*of\s*\$?\d",
+    r"\b(?:square root|sqrt)\s*(?:of\s*)?\(?\s*\d",
+    r"\d+(?:\.\d+)?\s*(?:squared|cubed)\b",
+)
 # NovaPay knowledge-base vocabulary (keep in sync with data/kb in Phase 3).
 KB = _rx(
     r"\bnova ?pay\b", r"\brefunds?\b", r"\bchargebacks?\b", r"\bkyc\b", r"\bknow your customer\b",
     r"\btransfer limits?\b", r"\bfees?\b", r"\bpricing plans?\b", r"\bour (?:policy|policies)\b",
-    r"\bcompany polic", r"\bsupport hours\b", r"\bslas?\b", r"\boutages?\b",
+    r"\bcompany polic", r"\bsupport hours\b", r"\bslas?\b", r"\boutages?\b", r"\bpayouts?\b",
+    r"\buptime\b", r"\bservice credits?\b", r"\bwire transfers?\b", r"\bdormancy\b",
     r"\b(?:basic|plus|pro|business|premium) (?:plan|tier)\b", r"\bnova (?:basic|plus|pro|business)\b",
 )
 MULTI_STEP = _rx(
@@ -85,51 +100,102 @@ REASONING = _rx(
 _LIST_ITEM = re.compile(r"(?:^|\s)(?:\d+[.)]|[a-z][.)])\s", re.IGNORECASE)
 
 
-def rule_features(query: str, has_image: bool) -> Estimate:
-    q = query.strip()
-    words = len(q.split())
+@dataclass
+class Signals:
+    words: int
+    strong_risk: int
+    mild_risk: int
+    recency: bool
+    math: bool          # any math cue with a digit
+    clean_math: bool    # a clean arithmetic expression
+    kb: bool
+    multi_step: bool
+    tricky: bool        # short-but-hard cue (riddle, hypothetical, "how many")
+    parts: int          # questions + numbered/lettered items
+    image: bool
 
-    strong = len(RISK_STRONG.findall(q))
-    mild = len(RISK_MILD.findall(q))
-    if strong:
-        risk = 0.6 + 0.1 * (strong + mild - 1)
-    elif mild:
-        risk = 0.35 + 0.1 * (mild - 1)
+
+def signals(query: str, has_image: bool) -> Signals:
+    q = query.strip()
+    has_digit = bool(re.search(r"\d", q))
+    return Signals(
+        words=len(q.split()),
+        strong_risk=len(RISK_STRONG.findall(q)),
+        mild_risk=len(RISK_MILD.findall(q)),
+        recency=bool(RECENCY.search(q)),
+        math=bool(MATH.search(q)) and has_digit,
+        clean_math=bool(CLEAN_MATH.search(q)),
+        kb=bool(KB.search(q)),
+        multi_step=bool(MULTI_STEP.search(q)),
+        tricky=bool(REASONING.search(q)),
+        parts=max(q.count("?"), 1) + len(_LIST_ITEM.findall(q)),
+        image=bool(has_image),
+    )
+
+
+def _from_signals(s: Signals) -> Estimate:
+    if s.strong_risk:
+        risk = 0.6 + 0.1 * (s.strong_risk + s.mild_risk - 1)
+    elif s.mild_risk:
+        risk = 0.35 + 0.1 * (s.mild_risk - 1)
     else:
         risk = 0.0
+    needs_tool: ToolKind = "search" if s.recency else "calc" if s.math else "none"
 
-    recency = bool(RECENCY.search(q))
-    math = bool(MATH.search(q)) and bool(re.search(r"\d", q))
-    needs_tool: ToolKind = "search" if recency else "calc" if math else "none"
-    needs_retrieval = bool(KB.search(q))
-
-    parts = max(q.count("?"), 1) + len(_LIST_ITEM.findall(q))
-    complexity = 0.1 + 0.35 * min(words, 80) / 80
-    complexity += 0.25 if MULTI_STEP.search(q) else 0.0
-    complexity += 0.2 if REASONING.search(q) else 0.0
-    complexity += 0.15 if math else 0.0
-    complexity += 0.1 if needs_retrieval else 0.0
-    complexity += 0.1 if recency else 0.0
-    complexity += min(0.05 * (parts - 1), 0.15)
+    complexity = 0.1 + 0.35 * min(s.words, 80) / 80
+    complexity += 0.25 if s.multi_step else 0.0
+    complexity += 0.2 if s.tricky else 0.0
+    complexity += 0.15 if s.math else 0.0
+    complexity += 0.1 if s.kb else 0.0
+    complexity += 0.1 if s.recency else 0.0
+    complexity += min(0.05 * (s.parts - 1), 0.15)
 
     return Estimate(
         complexity=round(min(max(complexity, 0.0), 1.0), 2),
         risk=round(min(risk, 0.95), 2),
-        needs_retrieval=needs_retrieval,
+        needs_retrieval=s.kb,
         needs_tool=needs_tool,
-        needs_vision=bool(has_image),  # plain code: an image is attached or not
+        needs_vision=s.image,  # plain code: an image is attached or not
         source="rules",
     )
 
 
-def confidently_easy(e: Estimate) -> bool:
-    return (
-        e.complexity < config.EASY_MAX_COMPLEXITY
-        and e.risk < config.EASY_MAX_RISK
-        and not e.needs_retrieval
-        and e.needs_tool == "none"
-        and not e.needs_vision
-    )
+def rule_features(query: str, has_image: bool) -> Estimate:
+    return _from_signals(signals(query, has_image))
+
+
+def rules_decision(s: Signals, e: Estimate) -> tuple[bool, str]:
+    """(confident, reason). Confident means the judge is skipped."""
+    ambiguous = []
+    if s.tricky and not s.clean_math:
+        ambiguous.append("short tricky cue" if s.words <= config.LONG_QUERY_WORDS else "reasoning cue")
+    if s.multi_step:
+        ambiguous.append("multi-step")
+    if s.parts >= 2 or s.words > config.LONG_QUERY_WORDS:
+        ambiguous.append("long/multi-part")
+    if s.recency and s.math:
+        ambiguous.append("search vs calc")
+    if s.math and not s.clean_math:
+        ambiguous.append("math without a clean expression")
+    if s.mild_risk and not s.strong_risk:
+        ambiguous.append("mild risk only")
+    if ambiguous:
+        return False, "ambiguous: " + ", ".join(ambiguous)
+
+    clear = [name for name, hit in (
+        ("retrieval", s.kb), ("high risk", s.strong_risk > 0), ("calc", s.clean_math),
+        ("search", s.recency), ("vision", s.image)) if hit]
+    if clear:
+        return True, "clear signal: " + ", ".join(clear)
+    if (s.words <= config.TRIVIAL_MAX_WORDS and e.complexity < config.EASY_MAX_COMPLEXITY
+            and e.risk < config.EASY_MAX_RISK):
+        return True, "trivially easy"
+    return False, "no clear signal"
+
+
+def rules_confident(query: str, has_image: bool) -> bool:
+    s = signals(query, has_image)
+    return rules_decision(s, _from_signals(s))[0]
 
 
 # --- Judge --------------------------------------------------------------------
@@ -194,8 +260,16 @@ def _judge_messages(query: str, has_image: bool) -> list[dict]:
 
 
 def estimate(query: str, has_image: bool, trace: Trace) -> Estimate:
-    rules = rule_features(query, has_image)
-    if confidently_easy(rules):
+    start = time.perf_counter()
+    sig = signals(query, has_image)
+    rules = _from_signals(sig)
+    confident, reason = rules_decision(sig, rules)
+    trace.nodes.append(NodeRecord(
+        name="estimator_rules", kind="estimator", model=None, tokens_in=0, tokens_out=0,
+        ms=(time.perf_counter() - start) * 1000, cost_usd=0.0,
+        note=f"judge skipped ({reason})" if confident else f"judge called ({reason})",
+    ))
+    if confident:
         trace.estimate = rules
         return rules
 

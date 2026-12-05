@@ -38,17 +38,19 @@ def main() -> None:
         start = time.perf_counter()
         e = estimate(query, has_image, trace)
         ms = (time.perf_counter() - start) * 1000
-        judge = next((n for n in trace.nodes if n.kind == "estimator"), None)
-        rows.append((kind, query, e, ms, judge))
+        judge = next((n for n in trace.nodes if n.name == "estimator_judge"), None)
+        reason = next(n.note for n in trace.nodes if n.name == "estimator_rules")
+        rows.append((kind, query, e, ms, judge, reason, trace.judge_ran))
 
     print(f"{'#':>2}  {'type':<16}{'cplx':>5}{'risk':>6}  {'retr':<5}{'tool':<7}{'vis':<5}{'source':<7}"
           f"{'ms':>7}  {'judge tok in/out':<17}note")
-    for i, (kind, query, e, ms, judge) in enumerate(rows, 1):
+    for i, (kind, query, e, ms, judge, reason, _ran) in enumerate(rows, 1):
         tok = f"{judge.tokens_in}/{judge.tokens_out}" if judge else "-"
-        note = judge.note if judge else "rules: confidently easy"
+        note = f"{reason}; {judge.note}" if judge else reason
         print(f"{i:>2}  {kind:<16}{e.complexity:>5.2f}{e.risk:>6.2f}  {str(e.needs_retrieval)[0]:<5}"
               f"{e.needs_tool:<7}{str(e.needs_vision)[0]:<5}{e.source:<7}{ms:>7.0f}  {tok:<17}{note}")
-    print()
+    ran = sum(r[6] for r in rows)
+    print(f"\njudge call rate: {ran}/{len(rows)} = {ran / len(rows):.0%}\n")
     for i, (kind, query, *_rest) in enumerate(rows, 1):
         print(f"{i:>2}. {query}")
 
