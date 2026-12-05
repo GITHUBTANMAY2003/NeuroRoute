@@ -5,6 +5,8 @@ import ast
 import math
 import operator
 import re
+import time
+from concurrent.futures import ThreadPoolExecutor
 
 from neuroroute import config
 from neuroroute.clients import cache_get_json, cache_put_json
@@ -104,12 +106,35 @@ def web_search(query: str, n: int = 3) -> list[str]:
     return results
 
 
+_search_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="search")
+
+
 def _search_live(query: str, n: int) -> list[str]:
+    """Try each backend once, in order, until one returns results or the total
+    budget (config.SEARCH_TOTAL_TIMEOUT_SECONDS) runs out. [] if none succeed."""
+    deadline = time.monotonic() + config.SEARCH_TOTAL_TIMEOUT_SECONDS
+    for backend in config.SEARCH_BACKENDS:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0.2:
+            break
+        future = _search_pool.submit(_search_backend, query, n, backend)
+        try:
+            results = future.result(timeout=remaining)
+        except Exception:  # noqa: BLE001 - timeout or engine error -> next backend
+            future.cancel()
+            continue
+        if results:
+            return results
+    return []
+
+
+def _search_backend(query: str, n: int, backend: str) -> list[str]:
     try:
         from ddgs import DDGS
 
         # Ask for a few extra: engines sometimes return the same page twice.
-        results = DDGS(timeout=config.SEARCH_TIMEOUT_SECONDS).text(query, max_results=n + 2) or []
+        results = DDGS(timeout=config.SEARCH_TIMEOUT_SECONDS).text(
+            query, max_results=n + 2, backend=backend) or []
         out, seen = [], set()
         for r in results:
             title = (r.get("title") or "").strip()

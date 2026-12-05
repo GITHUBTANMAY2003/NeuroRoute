@@ -38,6 +38,7 @@ class Trace:
     confidence: float = 0.0
     escalations: int = 0
     answer: str = ""
+    stop_reason: str = ""  # why the router stopped (confident, cap, latency, ...)
 
     @property
     def total_ms(self) -> float:
@@ -65,6 +66,7 @@ class Trace:
             "confidence": self.confidence,
             "escalations": self.escalations,
             "answer": self.answer,
+            "stop_reason": self.stop_reason,
             "judge_ran": self.judge_ran,
             "total_ms": self.total_ms,
             "total_cost": self.total_cost,

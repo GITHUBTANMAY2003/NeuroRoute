@@ -7,6 +7,38 @@ from pathlib import Path
 from neuroroute import config
 
 _clients: dict[str, object] = {}
+_embedding_fn = None
+
+
+def _ef():
+    """One embedding function for the whole process (it holds the loaded ONNX model)."""
+    global _embedding_fn
+    if _embedding_fn is None:
+        from chromadb.utils import embedding_functions
+
+        _embedding_fn = embedding_functions.DefaultEmbeddingFunction()  # local all-MiniLM-L6-v2
+    return _embedding_fn
+
+
+def warm_up() -> float:
+    """Load the embedding model and the index now (call at app startup).
+
+    Returns the ms it took. Never raises: a failure here just means the first
+    retrieve() pays the cost instead.
+    """
+    import time
+
+    start = time.perf_counter()
+    try:
+        _ef()(["warm up"])  # forces the ONNX model to load
+        try:
+            if _collection(create=False).count() == 0:
+                raise LookupError
+        except Exception:  # noqa: BLE001 - missing or empty -> build it
+            build_index(config.KB_DIR)
+    except Exception:  # noqa: BLE001
+        pass
+    return (time.perf_counter() - start) * 1000
 
 
 def _client():
@@ -21,10 +53,8 @@ def _client():
 
 
 def _collection(create: bool):
-    from chromadb.utils import embedding_functions
-
     client = _client()
-    ef = embedding_functions.DefaultEmbeddingFunction()  # local all-MiniLM-L6-v2 (ONNX)
+    ef = _ef()
     if create:
         return client.get_or_create_collection(
             config.KB_COLLECTION, embedding_function=ef, metadata={"hnsw:space": "cosine"})

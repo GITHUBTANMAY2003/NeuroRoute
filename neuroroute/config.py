@@ -100,7 +100,13 @@ KB_DIR = ROOT / "data" / "kb"
 CHROMA_DIR = ROOT / "chroma_db"
 KB_COLLECTION = "novapay_kb"
 SEARCH_RESULTS = 3
-SEARCH_TIMEOUT_SECONDS = 8
+# One try per backend, in order, all inside SEARCH_TOTAL_TIMEOUT_SECONDS.
+# Measured from this network (2026-12-05, 3 queries each): duckduckgo and brave
+# fail fast (~0.3-0.6 s, "No results"); bing 2/3 ok but 2.9-4.5 s; "auto" (ddgs
+# races several engines) 3/3 ok in 3.1-3.7 s. So: fast primary, reliable retry.
+SEARCH_BACKENDS = ("duckduckgo", "auto")
+SEARCH_TOTAL_TIMEOUT_SECONDS = 4.0
+SEARCH_TIMEOUT_SECONDS = 3  # per HTTP request inside ddgs
 # Calculator safety caps (no eval; AST only).
 CALC_MAX_EXPR_CHARS = 200
 CALC_MAX_EXPONENT = 100
@@ -123,9 +129,16 @@ T2_MIN_COMPLEXITY = 0.7
 T1_MIN_COMPLEXITY = 0.3
 
 # Confidence / escalation.
-CONFIDENCE_THRESHOLD = 0.7   # T0, T1
-VERIFIER_THRESHOLD = 0.75    # T2
+CONFIDENCE_THRESHOLD = 0.7   # T0, T1 (self-rating)
+VERIFIER_THRESHOLD = 0.75    # T2 (VERIFIER score)
 MAX_ESCALATIONS = 2
+# Empty or "I don't know"-style answers: confidence capped here.
+IDK_CONFIDENCE_CAP = 0.3
+# Stop escalating / repairing once the request has spent this long.
+LATENCY_BUDGET_MS = 15_000
+# run(strictness=...) adds this much to every threshold; thresholds cap at 0.99.
+MAX_THRESHOLD = 0.99
+VERIFIER_MAX_TOKENS = 200
 
 # Safe defaults when judge / self-rating JSON is malformed.
 DEFAULT_COMPLEXITY = 0.5

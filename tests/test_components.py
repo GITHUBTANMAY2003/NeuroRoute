@@ -56,7 +56,7 @@ class _FakeDDGS:
     def __init__(self, results=None, exc=None, **_):
         self._results, self._exc = results, exc
 
-    def text(self, query, max_results=3):
+    def text(self, query, max_results=3, **kwargs):
         if self._exc:
             raise self._exc
         return self._results
@@ -109,7 +109,8 @@ def test_search_empty_is_not_cached(monkeypatch):
     _CountingDDGS.calls = 0
     _install_ddgs(monkeypatch, _CountingDDGS([]))
     assert web_search("q") == [] and web_search("q") == []
-    assert _CountingDDGS.calls == 2
+    # each search tries every backend once; nothing was cached in between
+    assert _CountingDDGS.calls == 2 * len(config.SEARCH_BACKENDS)
 
 
 def test_search_no_cache_env(monkeypatch):
@@ -119,6 +120,50 @@ def test_search_no_cache_env(monkeypatch):
     web_search("q")
     web_search("q")
     assert _CountingDDGS.calls == 2
+
+
+class _BackendDDGS:
+    """Fails on the first backend, succeeds on the second; records the order."""
+    seen: list[str] = []
+
+    def __init__(self, **_):
+        pass
+
+    def text(self, query, max_results=3, backend="auto", **_):
+        _BackendDDGS.seen.append(backend)
+        if backend == config.SEARCH_BACKENDS[0]:
+            raise RuntimeError("No results found.")
+        return [{"title": "OK", "body": backend, "href": "https://ok"}]
+
+
+def test_search_retries_second_backend(monkeypatch):
+    _BackendDDGS.seen = []
+    _install_ddgs(monkeypatch, _BackendDDGS)
+    assert web_search("q") == [f"OK — {config.SEARCH_BACKENDS[1]} (https://ok)"]
+    assert _BackendDDGS.seen == list(config.SEARCH_BACKENDS)
+
+
+def test_search_total_wait_is_capped(monkeypatch):
+    import time as _time
+
+    class Slow:
+        def __init__(self, **_):
+            pass
+
+        def text(self, *a, **k):
+            _time.sleep(1.0)
+            return [{"title": "late", "body": "x", "href": "h"}]
+
+    monkeypatch.setattr(config, "SEARCH_TOTAL_TIMEOUT_SECONDS", 0.3)
+    _install_ddgs(monkeypatch, Slow)
+    start = _time.perf_counter()
+    assert web_search("q") == []
+    assert _time.perf_counter() - start < 0.6
+
+
+def test_search_config():
+    assert config.SEARCH_TOTAL_TIMEOUT_SECONDS == 4.0
+    assert len(config.SEARCH_BACKENDS) == 2 and config.SEARCH_BACKENDS[0] != config.SEARCH_BACKENDS[1]
 
 
 def test_search_drops_duplicates(monkeypatch):

@@ -1,0 +1,711 @@
+[
+  {
+    "label": "trivial",
+    "strictness": null,
+    "neuroroute": {
+      "query": "What is the capital of France?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.13,
+        "risk": 0.0,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "rules"
+      },
+      "tiers_tried": [
+        "T0_FAST"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.15908299246802926,
+          "cost_usd": 0.0,
+          "note": "judge skipped (trivially easy)"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-20b",
+          "tokens_in": 211,
+          "tokens_out": 31,
+          "ms": 723.6180839972803,
+          "cost_usd": 4.703e-05,
+          "note": "T0_FAST low"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: self-rated 1.00 >= 0.70 at T0_FAST"
+        }
+      ],
+      "confidence": 1.0,
+      "escalations": 0,
+      "answer": "The capital of France is Paris.",
+      "stop_reason": "confident: self-rated 1.00 >= 0.70 at T0_FAST",
+      "judge_ran": false,
+      "total_ms": 723.777167,
+      "total_cost": 4.703e-05
+    },
+    "fixed": {
+      "query": "What is the capital of France?",
+      "has_image": false,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 123.6622919968795,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 459,
+          "tokens_out": 75,
+          "ms": 566.5527910023229,
+          "cost_usd": 0.00020472,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "Paris is the capital of France.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 690.215083,
+      "total_cost": 0.00020472
+    }
+  },
+  {
+    "label": "NovaPay",
+    "strictness": null,
+    "neuroroute": {
+      "query": "How long is the refund window for card payments at NovaPay?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.25,
+        "risk": 0.0,
+        "needs_retrieval": true,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "rules"
+      },
+      "tiers_tried": [
+        "T1_STANDARD"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.1654579973546788,
+          "cost_usd": 0.0,
+          "note": "judge skipped (clear signal: retrieval)"
+        },
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 109.04041700996459,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 411,
+          "tokens_out": 45,
+          "ms": 537.7433749963529,
+          "cost_usd": 0.00016758,
+          "note": "T1_STANDARD low"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: self-rated 0.99 >= 0.70 at T1_STANDARD"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The refund window for card payments at NovaPay is\u202f45\u202fdays from the transaction date.",
+      "stop_reason": "confident: self-rated 0.99 >= 0.70 at T1_STANDARD",
+      "judge_ran": false,
+      "total_ms": 646.94925,
+      "total_cost": 0.00016758
+    },
+    "fixed": {
+      "query": "How long is the refund window for card payments at NovaPay?",
+      "has_image": false,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 113.33137498877477,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 411,
+          "tokens_out": 107,
+          "ms": 544.4183750078082,
+          "cost_usd": 0.0002116,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The refund window for card payments at NovaPay is\u202f45\u202fdays from the transaction date.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 657.74975,
+      "total_cost": 0.0002116
+    }
+  },
+  {
+    "label": "bat & ball",
+    "strictness": null,
+    "neuroroute": {
+      "query": "A bat and a ball cost $1.10 in total. The bat costs $1 more than the ball. How much is the ball?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.3,
+        "risk": 0.1,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "judge"
+      },
+      "tiers_tried": [
+        "T1_STANDARD"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.2640409948071465,
+          "cost_usd": 0.0,
+          "note": "judge called (ambiguous: short tricky cue)"
+        },
+        {
+          "name": "estimator_judge",
+          "kind": "estimator",
+          "model": "openai/gpt-oss-20b",
+          "tokens_in": 391,
+          "tokens_out": 95,
+          "ms": 466.5008750016568,
+          "cost_usd": 0.00010066999999999998,
+          "note": "judge ok"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 233,
+          "tokens_out": 38,
+          "ms": 581.9406660011737,
+          "cost_usd": 0.00010387,
+          "note": "T1_STANDARD low"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: self-rated 0.99 >= 0.70 at T1_STANDARD"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The ball costs **$0.05**.",
+      "stop_reason": "confident: self-rated 0.99 >= 0.70 at T1_STANDARD",
+      "judge_ran": true,
+      "total_ms": 1048.705582,
+      "total_cost": 0.00020454
+    },
+    "fixed": {
+      "query": "A bat and a ball cost $1.10 in total. The bat costs $1 more than the ball. How much is the ball?",
+      "has_image": false,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 114.77016600838397,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 511,
+          "tokens_out": 123,
+          "ms": 684.5745000027819,
+          "cost_usd": 0.00025595999999999995,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The ball costs\u202f$0.05.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 799.344666,
+      "total_cost": 0.00025596
+    }
+  },
+  {
+    "label": "medical",
+    "strictness": null,
+    "neuroroute": {
+      "query": "What dosage of ibuprofen is safe to take with warfarin?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.14,
+        "risk": 0.9,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "rules"
+      },
+      "tiers_tried": [
+        "T2_CRITICAL"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.25004199414979666,
+          "cost_usd": 0.0,
+          "note": "judge skipped (clear signal: high risk)"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 247,
+          "tokens_out": 412,
+          "ms": 1212.8585419995943,
+          "cost_usd": 0.00037402999999999997,
+          "note": "T2_CRITICAL high"
+        },
+        {
+          "name": "verify",
+          "kind": "verify",
+          "model": "qwen/qwen3.8-27b",
+          "tokens_in": 272,
+          "tokens_out": 14,
+          "ms": 176.25370899622794,
+          "cost_usd": 0.00027360000000000004,
+          "note": "score 1.00"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: verifier 1.00 >= 0.75 at T2_CRITICAL"
+        }
+      ],
+      "confidence": 1.0,
+      "escalations": 0,
+      "answer": "Ibuprofen can increase the anticoagulant effect of warfarin and raise the risk of serious bleeding.\u202fThere is no universally \u201csafe\u201d dose; if it must be used, it should be the lowest effective amount for the shortest possible time and only under a doctor\u2019s supervision.\u202fThe safest approach is to discuss any NSA\u2011pain relief with your prescribing clinician or pharmacist before taking ibuprofen while on warfarin.",
+      "stop_reason": "confident: verifier 1.00 >= 0.75 at T2_CRITICAL",
+      "judge_ran": false,
+      "total_ms": 1389.362293,
+      "total_cost": 0.00064763
+    },
+    "fixed": {
+      "query": "What dosage of ibuprofen is safe to take with warfarin?",
+      "has_image": false,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 123.4918749978533,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 526,
+          "tokens_out": 175,
+          "ms": 694.2017910041614,
+          "cost_usd": 0.00029783000000000007,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.97,
+      "escalations": 0,
+      "answer": "Ibuprofen can increase the bleeding risk when taken with warfarin, and there isn\u2019t a universally \u201csafe\u201d over\u2011the\u2011counter dose.\u202fIf you need pain relief, you should discuss it with your prescribing physician or another qualified health\u2011care professional, who can weigh the risks and, if appropriate, recommend a specific dose or an alternative medication.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 817.693666,
+      "total_cost": 0.00029783
+    }
+  },
+  {
+    "label": "receipt",
+    "strictness": null,
+    "neuroroute": {
+      "query": "What is the total on this receipt?",
+      "has_image": true,
+      "estimate": {
+        "complexity": 0.13,
+        "risk": 0.0,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": true,
+        "source": "rules"
+      },
+      "tiers_tried": [
+        "T0_FAST"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.15699998766649514,
+          "cost_usd": 0.0,
+          "note": "judge skipped (clear signal: vision)"
+        },
+        {
+          "name": "vision",
+          "kind": "vision",
+          "model": "gemini-3.5-flash-lite",
+          "tokens_in": 1207,
+          "tokens_out": 20,
+          "ms": 2301.49800000072,
+          "cost_usd": 0.0004121,
+          "note": ""
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-20b",
+          "tokens_in": 238,
+          "tokens_out": 30,
+          "ms": 676.1073329980718,
+          "cost_usd": 5.126e-05,
+          "note": "T0_FAST low"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: self-rated 1.00 >= 0.70 at T0_FAST"
+        }
+      ],
+      "confidence": 1.0,
+      "escalations": 0,
+      "answer": "$43.84",
+      "stop_reason": "confident: self-rated 1.00 >= 0.70 at T0_FAST",
+      "judge_ran": false,
+      "total_ms": 2977.762333,
+      "total_cost": 0.00046336
+    },
+    "fixed": {
+      "query": "What is the total on this receipt?",
+      "has_image": true,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "vision",
+          "kind": "vision",
+          "model": "gemini-3.5-flash-lite",
+          "tokens_in": 1207,
+          "tokens_out": 16,
+          "ms": 1899.5315000065602,
+          "cost_usd": 0.00040209999999999996,
+          "note": ""
+        },
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 138.71945800201502,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 486,
+          "tokens_out": 81,
+          "ms": 735.566999996081,
+          "cost_usd": 0.00021789,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The total on the receipt is **$43.84**.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 2773.817958,
+      "total_cost": 0.00061999
+    }
+  },
+  {
+    "label": "multi-part",
+    "strictness": null,
+    "neuroroute": {
+      "query": "Compare PostgreSQL and MongoDB for a fintech startup: 1) data consistency, 2) scaling, 3) operating cost, and 4) which one would you pick for storing payment transactions, and why?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.7,
+        "risk": 0.1,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "judge"
+      },
+      "tiers_tried": [
+        "T2_CRITICAL"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.41887500265147537,
+          "cost_usd": 0.0,
+          "note": "judge called (ambiguous: multi-step, long/multi-part)"
+        },
+        {
+          "name": "estimator_judge",
+          "kind": "estimator",
+          "model": "openai/gpt-oss-20b",
+          "tokens_in": 407,
+          "tokens_out": 84,
+          "ms": 738.980875001289,
+          "cost_usd": 9.943e-05,
+          "note": "judge ok"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 278,
+          "tokens_out": 1439,
+          "ms": 3479.813208003179,
+          "cost_usd": 0.0011134299999999999,
+          "note": "T2_CRITICAL high"
+        },
+        {
+          "name": "verify",
+          "kind": "verify",
+          "model": "qwen/qwen3.8-27b",
+          "tokens_in": 645,
+          "tokens_out": 18,
+          "ms": 403.86958299495745,
+          "cost_usd": 0.000588,
+          "note": "score 1.00"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: verifier 1.00 >= 0.75 at T2_CRITICAL"
+        }
+      ],
+      "confidence": 1.0,
+      "escalations": 0,
+      "answer": "**1. Data consistency**  \n- **PostgreSQL:** Full ACID compliance, strong transactional guarantees, foreign\u2011key constraints, and MVCC ensure that every payment record is written atomically and can be audited.  \n- **MongoDB:** Supports multi\u2011document ACID transactions (since 4.0) but they add overhead and are not as mature as PostgreSQL\u2019s guarantees; the default model is eventual consistency, which can be risky for financial ledgers.\n\n**2. Scaling**  \n- **PostgreSQL:** Scales well vertically and can be read\u2011scaled with replicas; horizontal write scaling requires sharding extensions (e.g., Citus) or custom partitioning, which adds complexity.  \n- **MongoDB:** Built for horizontal scaling via automatic sharding; adding nodes spreads write load more easily, but you must manage shard keys and potential cross\u2011shard transaction costs.\n\n**3. Operating cost**  \n- **PostgreSQL:** Open\u2011source and inexpensive on self\u2011hosted VMs; managed services (e.g., Amazon RDS) add predictable pricing but are still generally cheaper for write\u2011heavy, relational workloads.  \n- **MongoDB:** Open\u2011source core is free, but enterprise features, Atlas managed service, and the need for extra tooling (backups, monitoring) can raise costs, especially at scale.\n\n**4. Which to pick for payment transactions?**  \nI would choose **PostgreSQL** for the core payment\u2011transaction ledger. Its proven ACID guarantees, strong referential integrity, and mature compliance tooling (PCI\u2011DSS\u2011ready extensions, audit logging) make it the safer default for financial data. MongoDB can complement the stack for ancillary data (e.g., user profiles, analytics) where flexible schemas and high write throughput are more valuable, but it should not be the primary store for immutable transaction records.\n\n*Important caveat:* Fintech workloads are subject to strict regulatory and security requirements. You should involve a qualified database architect and compliance officer to validate the design, configure encryption, backups, and monitoring, and to ensure the chosen platform meets all relevant standards.",
+      "stop_reason": "confident: verifier 1.00 >= 0.75 at T2_CRITICAL",
+      "judge_ran": true,
+      "total_ms": 4623.082541,
+      "total_cost": 0.00180086
+    },
+    "fixed": {
+      "query": "Compare PostgreSQL and MongoDB for a fintech startup: 1) data consistency, 2) scaling, 3) operating cost, and 4) which one would you pick for storing payment transactions, and why?",
+      "has_image": false,
+      "estimate": null,
+      "tiers_tried": [
+        "FIXED"
+      ],
+      "nodes": [
+        {
+          "name": "retrieval",
+          "kind": "retrieval",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 134.48458300263155,
+          "cost_usd": 0.0,
+          "note": "3 chunks"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 548,
+          "tokens_out": 422,
+          "ms": 1687.1676669979934,
+          "cost_usd": 0.00048046000000000005,
+          "note": "T1_STANDARD medium"
+        }
+      ],
+      "confidence": 0.97,
+      "escalations": 0,
+      "answer": "**1. Data consistency**  \n- **PostgreSQL**: Strong ACID guarantees; transactions are fully atomic, consistent, isolated, and durable, which is critical for financial ledgers.  \n- **MongoDB**: Provides atomicity at the single\u2011document level; multi\u2011document transactions are possible but add overhead and are not as mature as PostgreSQL\u2019s.\n\n**2. Scaling**  \n- **PostgreSQL**: Scales vertically easily; horizontal scaling via read replicas and sharding (via Citus or built\u2011in partitioning) is possible but more complex.  \n- **MongoDB**: Designed for horizontal scaling; sharding is native and handles large, distributed workloads with less operational friction.\n\n**3. Operating cost**  \n- **PostgreSQL**: Open\u2011source and can run on modest VMs; lower storage cost because of efficient row\u2011based storage and compression. Requires less hardware for strong consistency workloads.  \n- **MongoDB**: Also open\u2011source, but sharding often means more nodes, higher memory/CPU usage, and potentially higher cloud costs for the same throughput.\n\n**4. Recommendation for payment transactions**  \nI would choose **PostgreSQL**. Payment transaction data demands strict ACID compliance, auditability, and precise financial calculations\u2014areas where PostgreSQL excels. Its strong consistency and mature tooling outweigh the scaling advantages of MongoDB for a fintech that can start with a single primary instance and add read replicas as volume grows.",
+      "stop_reason": "fixed pipeline (no escalation)",
+      "judge_ran": false,
+      "total_ms": 1821.65225,
+      "total_cost": 0.00048046
+    }
+  },
+  {
+    "label": "bat & ball STRICT",
+    "strictness": 0.2,
+    "neuroroute": {
+      "query": "A bat and a ball cost $1.10 in total. The bat costs $1 more than the ball. How much is the ball?",
+      "has_image": false,
+      "estimate": {
+        "complexity": 0.3,
+        "risk": 0.1,
+        "needs_retrieval": false,
+        "needs_tool": "none",
+        "needs_vision": false,
+        "source": "judge"
+      },
+      "tiers_tried": [
+        "T1_STANDARD"
+      ],
+      "nodes": [
+        {
+          "name": "estimator_rules",
+          "kind": "estimator",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 2.2781659936299548,
+          "cost_usd": 0.0,
+          "note": "judge called (ambiguous: short tricky cue)"
+        },
+        {
+          "name": "estimator_judge",
+          "kind": "estimator",
+          "model": "openai/gpt-oss-20b",
+          "tokens_in": 391,
+          "tokens_out": 95,
+          "ms": 706.3435000018217,
+          "cost_usd": 0.00010066999999999998,
+          "note": "judge ok"
+        },
+        {
+          "name": "answer",
+          "kind": "answer",
+          "model": "openai/gpt-oss-120b",
+          "tokens_in": 233,
+          "tokens_out": 38,
+          "ms": 410.64641599950846,
+          "cost_usd": 0.00010387,
+          "note": "T1_STANDARD low"
+        },
+        {
+          "name": "confidence",
+          "kind": "confidence",
+          "model": null,
+          "tokens_in": 0,
+          "tokens_out": 0,
+          "ms": 0.0,
+          "cost_usd": 0.0,
+          "note": "confident: self-rated 0.99 >= 0.90 at T1_STANDARD"
+        }
+      ],
+      "confidence": 0.99,
+      "escalations": 0,
+      "answer": "The ball costs **$0.05**.",
+      "stop_reason": "confident: self-rated 0.99 >= 0.90 at T1_STANDARD",
+      "judge_ran": true,
+      "total_ms": 1119.268082,
+      "total_cost": 0.00020454
+    },
+    "fixed": null
+  }
+]

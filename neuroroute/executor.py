@@ -3,7 +3,10 @@
 vision -> retrieval -> tool -> answer. Each node appends a NodeRecord to the trace.
 A failed vision or tool node is noted and the pipeline keeps going; the answer
 prompt then tells the model what was missing. `verify` nodes are not run here: the
-confidence step (Phase 5) runs them, because their score decides escalation.
+router's confidence step runs them, because their score decides escalation.
+
+`ctx` carries what the nodes collected. Pass the same ctx to a re-run (escalation)
+and vision / retrieval / tool results are reused, recorded as "reused", not re-run.
 """
 from __future__ import annotations
 
@@ -12,6 +15,7 @@ import time
 
 from neuroroute import config
 from neuroroute.clients import groq_chat
+from neuroroute.confidence import CONFIDENCE_INSTRUCTION, split_answer
 from neuroroute.components.retrieval import retrieve
 from neuroroute.components.tools import calculator, web_search
 from neuroroute.components.vision import describe_image
@@ -84,8 +88,8 @@ NOTE_KB_EMPTY = (
 )
 
 
-def build_answer_messages(query: str, tier: Tier, ctx: dict) -> list[dict]:
-    system = ANSWER_SYSTEM + (T2_SYSTEM if tier == Tier.T2_CRITICAL else "")
+def context_text(ctx: dict) -> str:
+    """Everything the nodes collected, as plain text (for the answer and the verifier)."""
     parts: list[str] = []
     if ctx.get("image_description"):
         parts.append(f"Image notes (from a vision model):\n{ctx['image_description']}")
@@ -98,8 +102,20 @@ def build_answer_messages(query: str, tier: Tier, ctx: dict) -> list[dict]:
         parts.append("Web search results:\n" + "\n".join(f"- {r}" for r in ctx["search"]))
     if ctx.get("notes"):
         parts.append("Notes:\n" + "\n".join(f"- {n}" for n in ctx["notes"]))
+    return "\n\n".join(parts)
+
+
+def build_answer_messages(query: str, tier: Tier, ctx: dict, repair: tuple[str, str] | None = None
+                          ) -> list[dict]:
+    system = ANSWER_SYSTEM + (T2_SYSTEM if tier == Tier.T2_CRITICAL else "") + CONFIDENCE_INSTRUCTION
+    parts = [p for p in [context_text(ctx)] if p]
     question = query.strip() or "(No text: the user only sent an image. Say briefly what it shows.)"
     parts.append(f"Question: {question}")
+    if repair:
+        previous, feedback = repair
+        parts.append(
+            f"A reviewer checked your previous answer and found this problem: {feedback or 'not specified'}\n"
+            f"Previous answer:\n{previous}\n\nWrite a corrected, complete answer to the question.")
     return [{"role": "system", "content": system}, {"role": "user", "content": "\n\n".join(parts)}]
 
 
@@ -170,33 +186,75 @@ def _run_tool(node: Node, query: str, trace: Trace, ctx: dict) -> None:
         _record(trace, f"tool:{tool}", node, 0.0, f"tool_failed: unknown tool {tool!r}")
 
 
-def _run_answer(node: Node, query: str, tier: Tier, trace: Trace, ctx: dict) -> str:
+def _run_answer(node: Node, query: str, tier: Tier, trace: Trace, ctx: dict,
+                repair: tuple[str, str] | None = None) -> str:
     r = groq_chat(
         node.model,
-        build_answer_messages(query, tier, ctx),
+        build_answer_messages(query, tier, ctx, repair),
         max_tokens=node.params.get("max_tokens", 512),
         reasoning_effort=node.params.get("reasoning_effort"),
     )
-    note = node.params.get("reasoning_effort", "") or ""
+    answer, rating = split_answer(r.text) if r.ok else ("", "")
+    ctx["answer"], ctx["rating_json"] = answer, rating
+    note = f"{tier.value} {node.params.get('reasoning_effort', '')}".strip()
+    if repair:
+        note += " repair with verifier feedback"
     if not r.ok:
         note = f"answer_failed: {r.error}"
-    _record(trace, "answer", node, r.ms, note, r.tokens_in, r.tokens_out)
-    return r.text if r.ok else ""
+    elif not rating:
+        note += "; no confidence JSON"
+    _record(trace, "answer_repair" if repair else "answer", node, r.ms, note, r.tokens_in, r.tokens_out)
+    return answer
 
 
-def execute(graph: Graph, query: str, image: bytes | None, trace: Trace) -> str:
-    """Run the graph; return the answer text ("" if the answer model failed)."""
-    ctx: dict = {"notes": []}
+def _node_key(node: Node) -> str:
+    return f"tool:{node.params.get('tool')}" if node.kind == "tool" else node.kind
+
+
+def _reuse(node: Node, trace: Trace, ctx: dict) -> bool:
+    """Record a reuse and return True if this node already ran for this request."""
+    key = _node_key(node)
+    ran_in = ctx.setdefault("done", {}).get(key)
+    if ran_in is None:
+        return False
+    trace.nodes.append(NodeRecord(
+        name=key, kind=node.kind, model=None, tokens_in=0, tokens_out=0, ms=0.0, cost_usd=0.0,
+        note=f"reused from {ran_in} (no new call)"))
+    return True
+
+
+def new_context() -> dict:
+    return {"notes": [], "done": {}}
+
+
+def execute(graph: Graph, query: str, image: bytes | None, trace: Trace, ctx: dict | None = None) -> str:
+    """Run the graph; return the answer text with the confidence JSON stripped
+    ("" if the answer model failed). The raw rating stays in ctx["rating_json"]."""
+    ctx = ctx if ctx is not None else new_context()
+    ctx.setdefault("notes", [])
+    ctx.setdefault("done", {})
     answer = ""
     for node in graph.nodes:
-        if node.kind == "vision":
-            _run_vision(node, query, image, trace, ctx)
-        elif node.kind == "retrieval":
-            _run_retrieval(node, query, trace, ctx)
-        elif node.kind == "tool":
-            _run_tool(node, query, trace, ctx)
+        if node.kind in ("vision", "retrieval", "tool"):
+            if _reuse(node, trace, ctx):
+                continue
+            if node.kind == "vision":
+                _run_vision(node, query, image, trace, ctx)
+            elif node.kind == "retrieval":
+                _run_retrieval(node, query, trace, ctx)
+            else:
+                _run_tool(node, query, trace, ctx)
+            ctx["done"][_node_key(node)] = graph.tier.value
         elif node.kind == "answer":
             answer = _run_answer(node, query, graph.tier, trace, ctx)
-        # "verify" runs in the confidence step (Phase 5).
+        # "verify" is run by the router's confidence step.
+    trace.answer = answer
+    return answer
+
+
+def repair(graph: Graph, query: str, trace: Trace, ctx: dict, previous: str, feedback: str) -> str:
+    """One more answer pass that sees the verifier's feedback (same context, no re-runs)."""
+    node = next(n for n in graph.nodes if n.kind == "answer")
+    answer = _run_answer(node, query, graph.tier, trace, ctx, repair=(previous, feedback))
     trace.answer = answer
     return answer

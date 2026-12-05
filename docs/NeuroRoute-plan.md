@@ -72,7 +72,8 @@ tests/
 - `cost_of(model: str, tokens_in: int, tokens_out: int) -> float`
 - `Estimate(complexity: float, risk: float, needs_retrieval: bool, needs_tool: Literal["none","calc","search"], needs_vision: bool, source: Literal["rules","judge"])`
 - `Tier = Enum("T0_FAST","T1_STANDARD","T2_CRITICAL")`; `Node(kind: Literal["vision","retrieval","tool","answer","verify"], model: str|None, params: dict)`; `Graph(tier: Tier, nodes: list[Node], budget: dict)`
-- `run(query: str, image: bytes|None = None) -> Trace`; `run_fixed(query: str, image: bytes|None = None) -> Trace`
+- `run(query: str, image: bytes|None = None, strictness: float = 0.0) -> Trace` (strictness raises every confidence threshold, capped at 0.99); `run_fixed(query: str, image: bytes|None = None) -> Trace`; `router.warm_up()` loads the embedding model + index once at startup
+- `execute(graph, query, image, trace, ctx: dict|None = None) -> str` — pass the same ctx on escalation and vision/retrieval/tool results are reused (recorded as "reused from <tier>"); `Trace.stop_reason` says why the router stopped
 
 ## Config values (Phase 1, tune in Phase 6)
 - Models (confirmed from the user's Groq console, 2026-12-05 — Llama 8B/70B are NOT available; reordered by price after Phase 1, qwen is the most expensive per token): `SMALL=openai/gpt-oss-20b` (reasoning_effort="low"), `LARGE=openai/gpt-oss-120b` (reasoning_effort from the tier budget), `VERIFIER=qwen/qwen3.8-27b` (thinking off: reasoning_effort="none", reasoning_format="hidden"; T2 only), `VISION=gemini-3.5-flash-lite` (thinking_level="minimal"; gemini-2.5-flash is closed to new users). `GRADER=VERIFIER` (qwen, a different family from the gpt-oss answerers). Everywhere this plan says "8B" read SMALL, "70B" read LARGE, "120B verifier" read VERIFIER.
